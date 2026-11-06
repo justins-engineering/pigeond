@@ -1,4 +1,84 @@
+//! `pigeond [--config PATH] [--dev] [--once]`: run the PidgeIoT device client.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use pigeond::agent::Agent;
+use pigeond::apply::{Apply, NoopApply, RedisApply};
+use pigeond::backoff::Rng;
+use pigeond::client::Client;
+use pigeond::config::{read_token, ApplyMode, Config};
+use pigeond::{log, state};
+
+const USAGE: &str = "usage: pigeond [--config PATH] [--dev] [--once]\n\
+  --config PATH  configuration file (default /etc/pigeond/pigeond.toml)\n\
+  --dev          allow an http:// endpoint, for the local dev stack only\n\
+  --once         run one round and exit 0 if it reached the backend\n";
+
 fn main() {
-  eprintln!("pigeond: not wired yet");
+  let mut config_path = PathBuf::from("/etc/pigeond/pigeond.toml");
+  let mut dev = false;
+  let mut once = false;
+  let mut args = std::env::args().skip(1);
+  while let Some(arg) = args.next() {
+    match arg.as_str() {
+      "--config" => match args.next() {
+        Some(p) => config_path = PathBuf::from(p),
+        None => exit_usage(),
+      },
+      "--dev" => dev = true,
+      "--once" => once = true,
+      "--version" => {
+        println!("{}", pigeond::client::USER_AGENT);
+        return;
+      }
+      "--help" | "-h" => {
+        print!("{USAGE}");
+        return;
+      }
+      _ => exit_usage(),
+    }
+  }
+
+  let config = Config::load(&config_path, dev).unwrap_or_else(|e| fail(&e));
+  let token_path = config.token_path();
+  let token = read_token(&token_path).unwrap_or_else(|e| fail(&e));
+  let client = Client::new(&config.endpoint, &token, dev);
+  let apply: Box<dyn Apply> = match config.apply {
+    ApplyMode::Redis => Box::new(RedisApply {
+      addr: config.redis.clone(),
+      notify_channel: config.redis_notify_channel.clone(),
+    }),
+    ApplyMode::Noop => Box::new(NoopApply),
+  };
+  log::info(&log::line(&[
+    pigeond::client::USER_AGENT,
+    " starting for ",
+    &config.endpoint,
+  ]));
+  let mut agent = Agent::new(
+    config,
+    client,
+    apply,
+    state::boot_id(),
+    token_path,
+    Rng::from_os(),
+  );
+  loop {
+    let wait = agent.tick(Instant::now());
+    if once {
+      std::process::exit(if agent.last_ok { 0 } else { 1 });
+    }
+    std::thread::sleep(wait);
+  }
+}
+
+fn exit_usage() -> ! {
+  eprint!("{USAGE}");
   std::process::exit(2);
+}
+
+fn fail(msg: &str) -> ! {
+  log::error(msg);
+  std::process::exit(1);
 }

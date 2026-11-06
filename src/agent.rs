@@ -1,0 +1,422 @@
+//! One round of the daemon's loop: poll the shadow, apply a new target, report it back.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crate::apply::{plan, Apply, ApplyError, Table};
+use crate::backoff::{Backoff, Failure, Rng};
+use crate::client::{CallError, Client};
+use crate::config::{self, Config};
+use crate::log;
+use crate::state::{digest, State};
+use crate::wire::{Shadow, ShadowReport};
+
+/// Failed applies of one `target_version` before the daemon stops trying it. A new version
+/// reopens the budget, the same rule the Zephyr library's FOTA attempt budget follows.
+pub const APPLY_BUDGET: u32 = 3;
+
+/// What the last apply did, for telemetry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyStatus {
+  /// Nothing applied since the daemon started.
+  None,
+  Ok,
+  Error(String),
+}
+
+/// What a poll calls for, decided from the shadow and the state file alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+  Nothing,
+  /// Write the target. `full` rewrites every table; `report` echoes the version afterwards.
+  Apply {
+    full: bool,
+    report: bool,
+  },
+  /// Already applied, but the report-back did not land.
+  ReportOnly,
+  /// The apply budget for this version is spent.
+  Blocked,
+}
+
+/// The apply rule. The shadow decides: a `target_version` that differs from `current_version`
+/// in either direction (a reset backend counts down) is applied. The state file only saves
+/// work: a version already applied under this boot is just reported. After a reboot a target
+/// whose sign reloads its own config at boot is written again even when in sync.
+pub fn decide(shadow: &Shadow, state: &State, boot_id: &str, reapply_after_boot: bool) -> Action {
+  let new_boot = state.boot_id != boot_id;
+  let version = shadow.target_version;
+  let spent = state.attempt_version == Some(version) && state.attempts >= APPLY_BUDGET;
+  if shadow.target_version == shadow.current_version {
+    return match (new_boot && reapply_after_boot, spent) {
+      (false, _) => Action::Nothing,
+      (true, true) => Action::Blocked,
+      (true, false) => Action::Apply {
+        full: true,
+        report: false,
+      },
+    };
+  }
+  let applied = state.applied_version == Some(version)
+    && state.applied_digest == digest(shadow.target_config.as_bytes());
+  if applied && !new_boot {
+    return Action::ReportOnly;
+  }
+  if spent {
+    return Action::Blocked;
+  }
+  Action::Apply {
+    full: new_boot,
+    report: true,
+  }
+}
+
+/// The daemon.
+pub struct Agent {
+  pub config: Config,
+  client: Client,
+  apply: Box<dyn Apply>,
+  pub state: State,
+  boot_id: String,
+  token_path: PathBuf,
+  backoff: Backoff,
+  rng: Rng,
+  pub apply_status: ApplyStatus,
+  /// Whether the last tick reached the backend and did everything it set out to.
+  pub last_ok: bool,
+}
+
+impl Agent {
+  pub fn new(
+    config: Config,
+    client: Client,
+    apply: Box<dyn Apply>,
+    boot_id: String,
+    token_path: PathBuf,
+    rng: Rng,
+  ) -> Agent {
+    let (state, warning) = State::load(&config.state_file);
+    if let Some(w) = warning {
+      log::warn(&w);
+    }
+    Agent {
+      config,
+      client,
+      apply,
+      state,
+      boot_id,
+      token_path,
+      backoff: Backoff::default(),
+      rng,
+      apply_status: ApplyStatus::None,
+      last_ok: false,
+    }
+  }
+
+  /// The cadence: the applied config's `telemetry_interval`, else the configured default.
+  pub fn interval_secs(&self) -> u64 {
+    let secs = self
+      .state
+      .interval_secs
+      .unwrap_or(self.config.default_interval_secs);
+    secs.clamp(config::MIN_INTERVAL_SECS, config::MAX_INTERVAL_SECS)
+  }
+
+  /// Runs one round and returns how long to sleep before the next.
+  pub fn tick(&mut self, _now: Instant) -> Duration {
+    match self.sync_shadow() {
+      Ok(()) => {
+        self.backoff.on_success();
+        self.last_ok = true;
+        Duration::from_secs(self.interval_secs())
+      }
+      Err(e) => {
+        self.last_ok = false;
+        self.hold(e)
+      }
+    }
+  }
+
+  fn hold(&mut self, error: CallError) -> Duration {
+    let failure = error.failure();
+    let hold = self
+      .backoff
+      .on_failure(failure, self.interval_secs(), &mut self.rng);
+    let secs = hold.as_secs().to_string();
+    match error {
+      CallError::Retry(Failure::Auth) => {
+        log::warn(&log::line(&[
+          "device token refused (401), holding ",
+          &secs,
+          " s",
+        ]));
+        self.reload_token();
+      }
+      CallError::Retry(Failure::RateLimited(_)) => {
+        log::warn(&log::line(&["rate limited (429), holding ", &secs, " s"]));
+      }
+      CallError::Retry(Failure::Transient) => {
+        log::warn(&log::line(&[
+          "backend unreachable or failing, retrying in ",
+          &secs,
+          " s",
+        ]));
+      }
+      CallError::Refused(status) => {
+        let status = status.to_string();
+        log::warn(&log::line(&[
+          "request refused (",
+          &status,
+          "), retrying in ",
+          &secs,
+          " s",
+        ]));
+      }
+    }
+    hold
+  }
+
+  /// A refreshed token is installed by replacing the token file, so a `401` re-reads it.
+  fn reload_token(&mut self) {
+    match config::read_token(&self.token_path) {
+      Ok(token) if !self.client.has_token(&token) => {
+        self.client.set_token(&token);
+        log::info("token file changed, using the new token");
+      }
+      Ok(_) => {}
+      Err(e) => log::error(&e),
+    }
+  }
+
+  fn sync_shadow(&mut self) -> Result<(), CallError> {
+    let body = self.client.get("/shadow")?;
+    let Ok(shadow) = serde_json::from_slice::<Shadow>(&body) else {
+      log::warn("shadow response did not parse");
+      return Err(CallError::Retry(Failure::Transient));
+    };
+    let reapply = self.apply.reapply_after_boot();
+    match decide(&shadow, &self.state, &self.boot_id, reapply) {
+      Action::Nothing => {
+        if self.state.boot_id != self.boot_id {
+          self.state.boot_id.clone_from(&self.boot_id);
+          self.save_state();
+        }
+        Ok(())
+      }
+      Action::Blocked => {
+        self.apply_status = ApplyStatus::Error("budget_spent".to_string());
+        Ok(())
+      }
+      Action::ReportOnly => match plan(&shadow.target_config) {
+        Ok(p) => self.report(&p.applied, shadow.target_version),
+        Err(e) => {
+          self.fail_attempt(shadow.target_version, e);
+          Ok(())
+        }
+      },
+      Action::Apply { full, report } => self.apply_target(&shadow, full, report),
+    }
+  }
+
+  fn apply_target(&mut self, shadow: &Shadow, full: bool, report: bool) -> Result<(), CallError> {
+    let version = shadow.target_version;
+    let plan = match plan(&shadow.target_config) {
+      Ok(p) => p,
+      Err(e) => {
+        self.fail_attempt(version, e);
+        return Ok(());
+      }
+    };
+    let changed: Vec<&Table> = plan
+      .tables
+      .iter()
+      .filter(|t| full || self.state.table_digests.get(t.key) != Some(&t.digest))
+      .collect();
+    if let Err(e) = self.apply.apply(&changed) {
+      self.fail_attempt(version, e);
+      return Ok(());
+    }
+    if full {
+      self.state.table_digests.clear();
+    }
+    for table in &plan.tables {
+      self
+        .state
+        .table_digests
+        .insert(table.key.to_string(), table.digest.clone());
+    }
+    self.state.boot_id.clone_from(&self.boot_id);
+    self.state.applied_version = Some(version);
+    self.state.applied_digest = digest(shadow.target_config.as_bytes());
+    self.state.interval_secs = plan.interval_secs;
+    self.state.attempt_version = None;
+    self.state.attempts = 0;
+    self.save_state();
+    self.apply_status = ApplyStatus::Ok;
+    let v = version.to_string();
+    let n = changed.len().to_string();
+    log::info(&log::line(&[
+      "applied target_version ",
+      &v,
+      " (",
+      &n,
+      " tables written)",
+    ]));
+    if report {
+      self.report(&plan.applied, version)
+    } else {
+      Ok(())
+    }
+  }
+
+  fn report(&mut self, applied: &serde_json::Value, version: i32) -> Result<(), CallError> {
+    let body = ShadowReport {
+      current_config: applied,
+      current_version: version,
+    };
+    let Ok(bytes) = serde_json::to_vec(&body) else {
+      return Err(CallError::Retry(Failure::Transient));
+    };
+    self
+      .client
+      .post("/shadow", "application/json", &bytes)
+      .map(|_| ())
+  }
+
+  /// Counts a failed apply against the budget, except an unreachable Redis, which is the
+  /// sign's state rather than the config's fault and must not use up a good config's tries.
+  fn fail_attempt(&mut self, version: i32, error: ApplyError) {
+    if error.0 != "redis_down" {
+      if self.state.attempt_version == Some(version) {
+        self.state.attempts = self.state.attempts.saturating_add(1);
+      } else {
+        self.state.attempt_version = Some(version);
+        self.state.attempts = 1;
+      }
+      self.save_state();
+    }
+    let v = version.to_string();
+    log::warn(&log::line(&[
+      "target_version ",
+      &v,
+      " not applied: ",
+      &error.0,
+    ]));
+    self.apply_status = ApplyStatus::Error(error.0);
+  }
+
+  fn save_state(&mut self) {
+    if let Err(e) = self.state.save(&self.config.state_file) {
+      log::error(&log::line(&[
+        "cannot write state file: ",
+        &e.kind().to_string(),
+      ]));
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn shadow(target: i32, current: i32, config: &str) -> Shadow {
+    Shadow {
+      target_version: target,
+      current_version: current,
+      target_config: config.to_string(),
+      current_config: "{}".to_string(),
+    }
+  }
+
+  fn applied(version: i32, config: &str, boot: &str) -> State {
+    State {
+      boot_id: boot.to_string(),
+      applied_version: Some(version),
+      applied_digest: digest(config.as_bytes()),
+      ..State::default()
+    }
+  }
+
+  #[test]
+  fn applies_any_version_that_differs() {
+    let fresh = State {
+      boot_id: "b".into(),
+      ..State::default()
+    };
+    let up = Action::Apply {
+      full: false,
+      report: true,
+    };
+    assert_eq!(decide(&shadow(2, 1, "{}"), &fresh, "b", true), up);
+    assert_eq!(
+      decide(&shadow(1, 5, "{}"), &fresh, "b", true),
+      up,
+      "a version going down"
+    );
+  }
+
+  #[test]
+  fn in_sync_is_nothing_unless_a_reboot_needs_a_rewrite() {
+    let state = applied(3, "{}", "b");
+    assert_eq!(
+      decide(&shadow(3, 3, "{}"), &state, "b", true),
+      Action::Nothing
+    );
+    assert_eq!(
+      decide(&shadow(3, 3, "{}"), &state, "rebooted", true),
+      Action::Apply {
+        full: true,
+        report: false
+      }
+    );
+    assert_eq!(
+      decide(&shadow(3, 3, "{}"), &state, "rebooted", false),
+      Action::Nothing
+    );
+  }
+
+  #[test]
+  fn an_applied_but_unreported_version_is_only_reported() {
+    let state = applied(4, r#"{"a":1}"#, "b");
+    assert_eq!(
+      decide(&shadow(4, 3, r#"{"a":1}"#), &state, "b", true),
+      Action::ReportOnly
+    );
+    assert_eq!(
+      decide(&shadow(4, 3, r#"{"a":2}"#), &state, "b", true),
+      Action::Apply {
+        full: false,
+        report: true
+      },
+      "same number, different content: a reset backend"
+    );
+    assert_eq!(
+      decide(&shadow(4, 3, r#"{"a":1}"#), &state, "rebooted", true),
+      Action::Apply {
+        full: true,
+        report: true
+      }
+    );
+  }
+
+  #[test]
+  fn a_spent_budget_blocks_until_the_version_moves() {
+    let state = State {
+      boot_id: "b".into(),
+      attempt_version: Some(7),
+      attempts: APPLY_BUDGET,
+      ..State::default()
+    };
+    assert_eq!(
+      decide(&shadow(7, 6, "{}"), &state, "b", true),
+      Action::Blocked
+    );
+    assert_eq!(
+      decide(&shadow(8, 6, "{}"), &state, "b", true),
+      Action::Apply {
+        full: false,
+        report: true
+      }
+    );
+  }
+}

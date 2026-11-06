@@ -152,3 +152,188 @@ pub fn scratch(name: &str) -> PathBuf {
   std::fs::create_dir_all(&dir).unwrap();
   dir
 }
+
+/// One request the mock backend received.
+#[derive(Debug, Clone)]
+pub struct Request {
+  pub method: String,
+  pub path: String,
+  pub headers: BTreeMap<String, String>,
+  pub body: Vec<u8>,
+}
+
+/// The mock backend's model of one pigeon: its shadow and what the device sent.
+pub struct Pigeon {
+  pub token: String,
+  pub target_version: i32,
+  pub current_version: i32,
+  pub target_config: String,
+  pub current_config: String,
+  pub requests: Vec<Request>,
+  /// Statuses to answer with instead, as (method, route, status, Retry-After), each consumed by
+  /// the next matching request.
+  pub forced: Vec<(String, String, u16, Option<String>)>,
+}
+
+impl Pigeon {
+  /// Sets a new target, bumping the version only when the config changes, as dovecote does.
+  pub fn put_target(&mut self, config: &str) {
+    if self.target_config != config {
+      self.target_config = config.to_string();
+      self.target_version += 1;
+    }
+  }
+
+  pub fn force(&mut self, method: &str, route: &str, status: u16, retry_after: Option<&str>) {
+    let retry_after = retry_after.map(str::to_string);
+    self
+      .forced
+      .push((method.to_string(), route.to_string(), status, retry_after));
+  }
+
+  pub fn requests_to(&self, method: &str, path: &str) -> Vec<Request> {
+    self
+      .requests
+      .iter()
+      .filter(|r| r.method == method && r.path == path)
+      .cloned()
+      .collect()
+  }
+}
+
+pub struct MockDovecote {
+  /// The pigeon's device URL, `http://127.0.0.1:<port>/device/pigeons/<id>`.
+  pub endpoint: String,
+  pub pigeon: Arc<Mutex<Pigeon>>,
+}
+
+pub const PIGEON_ID: &str = "pigeon-under-test";
+
+impl MockDovecote {
+  pub fn start(token: &str) -> MockDovecote {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pigeon = Arc::new(Mutex::new(Pigeon {
+      token: token.to_string(),
+      target_version: 1,
+      current_version: 0,
+      target_config: "{}".to_string(),
+      current_config: "{}".to_string(),
+      requests: Vec::new(),
+      forced: Vec::new(),
+    }));
+    let shared = pigeon.clone();
+    std::thread::spawn(move || {
+      for stream in listener.incoming().flatten() {
+        let shared = shared.clone();
+        std::thread::spawn(move || handle(stream, shared));
+      }
+    });
+    let mut endpoint = String::from("http://127.0.0.1:");
+    endpoint.push_str(&port.to_string());
+    endpoint.push_str("/device/pigeons/");
+    endpoint.push_str(PIGEON_ID);
+    MockDovecote { endpoint, pigeon }
+  }
+}
+
+fn read_request(stream: &mut impl Read) -> Option<Request> {
+  let mut buf = Vec::new();
+  let mut byte = [0u8; 1];
+  while !buf.ends_with(b"\r\n\r\n") {
+    if stream.read(&mut byte).ok()? == 0 {
+      return None;
+    }
+    buf.push(byte[0]);
+  }
+  let head = String::from_utf8(buf).ok()?;
+  let mut lines = head.split("\r\n");
+  let mut first = lines.next()?.split(' ');
+  let method = first.next()?.to_string();
+  let path = first.next()?.to_string();
+  let mut headers = BTreeMap::new();
+  for line in lines.filter(|l| !l.is_empty()) {
+    let (k, v) = line.split_once(':')?;
+    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+  }
+  let len: usize = headers
+    .get("content-length")
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(0);
+  let mut body = vec![0u8; len];
+  stream.read_exact(&mut body).ok()?;
+  Some(Request {
+    method,
+    path,
+    headers,
+    body,
+  })
+}
+
+fn handle(mut stream: std::net::TcpStream, pigeon: Arc<Mutex<Pigeon>>) {
+  let Some(request) = read_request(&mut stream) else {
+    return;
+  };
+  let (status, body, retry_after) = answer(&pigeon, request);
+  let mut out = String::from("HTTP/1.1 ");
+  out.push_str(&status.to_string());
+  out.push_str(" X\r\nConnection: close\r\nContent-Length: ");
+  out.push_str(&body.len().to_string());
+  out.push_str("\r\n");
+  if let Some(secs) = retry_after {
+    out.push_str("Retry-After: ");
+    out.push_str(&secs);
+    out.push_str("\r\n");
+  }
+  out.push_str("\r\n");
+  let _ = stream.write_all(out.as_bytes());
+  let _ = stream.write_all(&body);
+}
+
+fn answer(pigeon: &Arc<Mutex<Pigeon>>, request: Request) -> (u16, Vec<u8>, Option<String>) {
+  let mut p = pigeon.lock().unwrap();
+  p.requests.push(request.clone());
+  let mut prefix = String::from("/device/pigeons/");
+  prefix.push_str(PIGEON_ID);
+  let Some(route) = request.path.strip_prefix(&prefix).map(str::to_string) else {
+    return (404, b"Not Found".to_vec(), None);
+  };
+  let matches =
+    |(m, r, _, _): &(String, String, u16, Option<String>)| *m == request.method && *r == route;
+  if let Some(i) = p.forced.iter().position(matches) {
+    let (_, _, status, retry_after) = p.forced.remove(i);
+    return (status, b"forced".to_vec(), retry_after);
+  }
+  let mut bearer = String::from("Bearer ");
+  bearer.push_str(&p.token);
+  if request.headers.get("authorization") != Some(&bearer) {
+    return (401, b"Unauthorized".to_vec(), None);
+  }
+  let shadow = |p: &Pigeon| {
+    serde_json::json!({
+      "target_version": p.target_version,
+      "current_version": p.current_version,
+      "target_config": p.target_config,
+      "current_config": p.current_config,
+      "updated_at": 1_784_302_765,
+    })
+    .to_string()
+    .into_bytes()
+  };
+  match (request.method.as_str(), route.as_str()) {
+    ("GET", "/shadow") => (200, shadow(&p), None),
+    ("POST", "/shadow") => {
+      let Ok(v) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+        return (400, b"Bad Request".to_vec(), None);
+      };
+      p.current_config = v["current_config"].to_string();
+      p.current_version = v["current_version"].as_i64().unwrap() as i32;
+      (200, shadow(&p), None)
+    }
+    ("POST", "/telemetry") => (200, request.body.clone(), None),
+    ("POST", "/logs") if request.body.is_empty() => (400, b"empty".to_vec(), None),
+    ("POST", "/logs") if request.body.len() > 16 * 1024 => (413, b"too big".to_vec(), None),
+    ("POST", "/logs") => (200, Vec::new(), None),
+    _ => (404, b"Not Found".to_vec(), None),
+  }
+}
