@@ -1,5 +1,5 @@
-//! One round of the daemon's loop: poll the shadow, apply a new target, report it back, and
-//! send telemetry.
+//! One round of the daemon's loop: poll the shadow, apply a new target, report it back, then
+//! send telemetry and the daemon's own log.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -154,7 +154,10 @@ impl Agent {
       let reading = self.sample();
       self.telemetry.push(now, reading);
     }
-    match synced.and_then(|()| self.send_telemetry(now)) {
+    match synced
+      .and_then(|()| self.send_telemetry(now))
+      .and_then(|()| self.send_log())
+    {
       Ok(()) => {
         self.backoff.on_success();
         self.last_ok = true;
@@ -270,6 +273,23 @@ impl Agent {
           "), dropping the batch",
         ]));
         self.telemetry.sent();
+        Ok(())
+      }
+      Err(e) => Err(e),
+    }
+  }
+
+  /// Uploads the pending log lines as one chunk.
+  fn send_log(&mut self) -> Result<(), CallError> {
+    let Some(chunk) = log::pending_chunk() else {
+      return Ok(());
+    };
+    match self
+      .client
+      .post("/logs", "application/octet-stream", &chunk)
+    {
+      Ok(_) | Err(CallError::Refused(_)) => {
+        log::consume(chunk.len());
         Ok(())
       }
       Err(e) => Err(e),
