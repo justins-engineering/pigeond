@@ -1,5 +1,7 @@
-//! One round of the daemon's loop: poll the shadow, apply a new target, report it back.
+//! One round of the daemon's loop: poll the shadow, apply a new target, report it back, and
+//! send telemetry.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -9,6 +11,7 @@ use crate::client::{CallError, Client};
 use crate::config::{self, Config};
 use crate::log;
 use crate::state::{digest, State};
+use crate::telemetry::{merge_health, uptime_secs, FileHealth, Health, NoHealth, Telemetry};
 use crate::wire::{Shadow, ShadowReport};
 
 /// Failed applies of one `target_version` before the daemon stops trying it. A new version
@@ -82,6 +85,8 @@ pub struct Agent {
   backoff: Backoff,
   rng: Rng,
   pub apply_status: ApplyStatus,
+  health: Box<dyn Health>,
+  telemetry: Telemetry,
   /// Whether the last tick reached the backend and did everything it set out to.
   pub last_ok: bool,
 }
@@ -99,6 +104,10 @@ impl Agent {
     if let Some(w) = warning {
       log::warn(&w);
     }
+    let health: Box<dyn Health> = match &config.health_file {
+      Some(path) => Box::new(FileHealth { path: path.clone() }),
+      None => Box::new(NoHealth),
+    };
     Agent {
       config,
       client,
@@ -109,8 +118,21 @@ impl Agent {
       backoff: Backoff::default(),
       rng,
       apply_status: ApplyStatus::None,
+      health,
+      telemetry: Telemetry::default(),
       last_ok: false,
     }
+  }
+
+  /// Replaces the sign-health hook the configuration chose.
+  pub fn with_health(mut self, health: Box<dyn Health>) -> Agent {
+    self.health = health;
+    self
+  }
+
+  /// Readings waiting for the backend.
+  pub fn telemetry_pending(&self) -> usize {
+    self.telemetry.pending()
   }
 
   /// The cadence: the applied config's `telemetry_interval`, else the configured default.
@@ -123,8 +145,16 @@ impl Agent {
   }
 
   /// Runs one round and returns how long to sleep before the next.
-  pub fn tick(&mut self, _now: Instant) -> Duration {
-    match self.sync_shadow() {
+  pub fn tick(&mut self, now: Instant) -> Duration {
+    let synced = self.sync_shadow();
+    // A reading is taken on time whether or not the backend answered, so an outage delays
+    // readings rather than leaving a gap.
+    let interval = Duration::from_secs(self.interval_secs());
+    if self.telemetry.due(now, interval) {
+      let reading = self.sample();
+      self.telemetry.push(now, reading);
+    }
+    match synced.and_then(|()| self.send_telemetry(now)) {
       Ok(()) => {
         self.backoff.on_success();
         self.last_ok = true;
@@ -185,6 +215,64 @@ impl Agent {
       }
       Ok(_) => {}
       Err(e) => log::error(&e),
+    }
+  }
+
+  /// One reading: the daemon's own state, the apply target's health, then the sign's.
+  fn sample(&mut self) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    let mut put = |k: &str, v: String| {
+      m.insert(k.to_string(), v);
+    };
+    if let Some(up) = uptime_secs() {
+      put("uptime_s", up.to_string());
+    }
+    put("boot_id", self.boot_id.chars().take(8).collect());
+    put("agent_version", env!("CARGO_PKG_VERSION").to_string());
+    let applied = self.state.applied_version.map(|v| v.to_string());
+    put(
+      "applied_version",
+      applied.unwrap_or_else(|| "none".to_string()),
+    );
+    match &self.apply_status {
+      ApplyStatus::None => put("apply_state", "none".to_string()),
+      ApplyStatus::Ok => put("apply_state", "ok".to_string()),
+      ApplyStatus::Error(code) => {
+        put("apply_state", "error".to_string());
+        put("apply_error", code.clone());
+      }
+    }
+    if let Some((key, value)) = self.apply.health() {
+      put(key, value.to_string());
+    }
+    let mut health = BTreeMap::new();
+    self.health.sample(&mut health);
+    merge_health(&mut m, health);
+    m
+  }
+
+  /// Sends every pending reading in one batch. A refusal (`400`, `413`) would refuse the same
+  /// batch again, so it is dropped rather than retried.
+  fn send_telemetry(&mut self, now: Instant) -> Result<(), CallError> {
+    let Some(body) = self.telemetry.body(now) else {
+      return Ok(());
+    };
+    match self.client.post("/telemetry", "application/json", &body) {
+      Ok(_) => {
+        self.telemetry.sent();
+        Ok(())
+      }
+      Err(CallError::Refused(status)) => {
+        let status = status.to_string();
+        log::warn(&log::line(&[
+          "telemetry refused (",
+          &status,
+          "), dropping the batch",
+        ]));
+        self.telemetry.sent();
+        Ok(())
+      }
+      Err(e) => Err(e),
     }
   }
 

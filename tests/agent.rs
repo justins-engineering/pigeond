@@ -2,42 +2,13 @@
 
 mod common;
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{scratch, MockDovecote, MockRedis};
+use common::{agent, config, scratch, MockDovecote, MockRedis, TOKEN};
 use pigeond::agent::{Agent, ApplyStatus};
 use pigeond::apply::{Apply, NoopApply, RedisApply};
 use pigeond::backoff::Rng;
 use pigeond::client::Client;
-use pigeond::config::Config;
-
-const TOKEN: &str = "AQAAAAB0b2tlbi1mb3ItdGVzdHM";
-
-fn config(dir: &Path, endpoint: &str) -> Config {
-  let mut text = String::from("endpoint = \"");
-  text.push_str(endpoint);
-  text.push_str("\"\ndefault_interval_secs = 20\nstate_file = \"");
-  text.push_str(dir.join("state.json").to_str().unwrap());
-  text.push_str("\"\ntoken_file = \"");
-  text.push_str(dir.join("token").to_str().unwrap());
-  text.push_str("\"\n");
-  Config::parse(&text, true).unwrap()
-}
-
-fn agent(dir: &Path, dovecote: &MockDovecote, apply: Box<dyn Apply>, boot: &str) -> Agent {
-  std::fs::write(dir.join("token"), TOKEN).unwrap();
-  let cfg = config(dir, &dovecote.endpoint);
-  let client = Client::new(&cfg.endpoint, TOKEN, true);
-  Agent::new(
-    cfg,
-    client,
-    apply,
-    boot.to_string(),
-    dir.join("token"),
-    Rng::seeded(42),
-  )
-}
 
 fn redis_apply(redis: &MockRedis) -> Box<dyn Apply> {
   Box::new(RedisApply {
@@ -119,7 +90,10 @@ fn in_sync_polls_write_nothing_and_rewrite_only_changed_tables() {
     .put_target(r#"{"ipd_layout":{"a":2},"ipd_conditions":{}}"#);
   agent.tick(Instant::now());
   assert_eq!(redis.names(), ["MULTI", "SET", "EXEC"]);
-  assert_eq!(redis.log.lock().unwrap().commands[1][1], "ipd_layout");
+  let log = redis.log.lock().unwrap();
+  let set = log.commands.iter().find(|c| c[0] == "SET").unwrap();
+  assert_eq!(set[1], "ipd_layout");
+  drop(log);
   assert_eq!(dovecote.pigeon.lock().unwrap().current_version, 3);
 }
 

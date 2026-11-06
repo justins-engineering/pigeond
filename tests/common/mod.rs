@@ -9,6 +9,11 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use pigeond::agent::Agent;
+use pigeond::apply::Apply;
+use pigeond::backoff::Rng;
+use pigeond::client::Client;
+use pigeond::config::Config;
 use pigeond::resp::{parse, Reply};
 
 /// What the mock Redis has seen and holds.
@@ -63,16 +68,21 @@ impl MockRedis {
     }
   }
 
-  /// Every command name seen, in order.
+  /// Every command name seen, in order, leaving out the health check's `PING`s.
   pub fn names(&self) -> Vec<String> {
-    self
-      .log
-      .lock()
-      .unwrap()
+    let log = self.log.lock().unwrap();
+    log
       .commands
       .iter()
       .map(|c| c[0].clone())
+      .filter(|n| n != "PING")
       .collect()
+  }
+
+  /// Times the health check pinged.
+  pub fn pings(&self) -> usize {
+    let log = self.log.lock().unwrap();
+    log.commands.iter().filter(|c| c[0] == "PING").count()
   }
 
   pub fn clear(&self) {
@@ -336,4 +346,31 @@ fn answer(pigeon: &Arc<Mutex<Pigeon>>, request: Request) -> (u16, Vec<u8>, Optio
     ("POST", "/logs") => (200, Vec::new(), None),
     _ => (404, b"Not Found".to_vec(), None),
   }
+}
+
+pub const TOKEN: &str = "AQAAAAB0b2tlbi1mb3ItdGVzdHM";
+
+pub fn config(dir: &Path, endpoint: &str) -> Config {
+  let mut text = String::from("endpoint = \"");
+  text.push_str(endpoint);
+  text.push_str("\"\ndefault_interval_secs = 20\nstate_file = \"");
+  text.push_str(dir.join("state.json").to_str().unwrap());
+  text.push_str("\"\ntoken_file = \"");
+  text.push_str(dir.join("token").to_str().unwrap());
+  text.push_str("\"\n");
+  Config::parse(&text, true).unwrap()
+}
+
+pub fn agent(dir: &Path, dovecote: &MockDovecote, apply: Box<dyn Apply>, boot: &str) -> Agent {
+  std::fs::write(dir.join("token"), TOKEN).unwrap();
+  let cfg = config(dir, &dovecote.endpoint);
+  let client = Client::new(&cfg.endpoint, TOKEN, true);
+  Agent::new(
+    cfg,
+    client,
+    apply,
+    boot.to_string(),
+    dir.join("token"),
+    Rng::seeded(42),
+  )
 }

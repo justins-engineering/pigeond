@@ -12,4 +12,5 @@ pub mod config;
 pub mod log;
 pub mod resp;
 pub mod state;
+pub mod telemetry;
 pub mod wire;
