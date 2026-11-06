@@ -1,0 +1,151 @@
+//! What the daemon remembers across restarts, in one small JSON file.
+//!
+//! The shadow itself is the source of truth (apply whenever `target_version` differs from
+//! `current_version`); this file is a cache on top of it, so losing it costs one re-apply and
+//! nothing else.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+  /// The kernel boot id this state was written under. A different one means the sign rebooted
+  /// (and reloaded its own config), not merely that the daemon restarted.
+  pub boot_id: String,
+  /// The `target_version` last applied cleanly, and a digest of its whole config: a reset
+  /// backend can hand out a version number again with different content.
+  pub applied_version: Option<i32>,
+  pub applied_digest: String,
+  /// Digest of each table as last written, so an apply rewrites only the tables that changed.
+  pub table_digests: BTreeMap<String, String>,
+  /// `telemetry_interval` of the applied config, when it had one.
+  pub interval_secs: Option<u64>,
+  /// Failed applies of `attempt_version`, bounded by the apply budget.
+  pub attempt_version: Option<i32>,
+  pub attempts: u32,
+}
+
+impl State {
+  /// Reads `path`. A missing or unreadable file is an empty state, which costs one re-apply.
+  pub fn load(path: &Path) -> (State, Option<String>) {
+    match std::fs::read(path) {
+      Ok(bytes) => match serde_json::from_slice(&bytes) {
+        Ok(state) => (state, None),
+        Err(_) => (
+          State::default(),
+          Some("state file unreadable, starting fresh".to_string()),
+        ),
+      },
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => (State::default(), None),
+      Err(e) => {
+        let mut msg = String::with_capacity(48);
+        msg.push_str("cannot read state file: ");
+        msg.push_str(&e.kind().to_string());
+        (State::default(), Some(msg))
+      }
+    }
+  }
+
+  /// Writes `path` so a power cut leaves either the old file or the new one: a temporary file
+  /// in the same directory, fsync, rename, fsync of the directory.
+  pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+    let dir = path
+      .parent()
+      .filter(|d| !d.as_os_str().is_empty())
+      .unwrap_or(Path::new("."));
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = dir.join(tmp_name);
+    {
+      let mut file = std::fs::File::create(&tmp)?;
+      file.write_all(&bytes)?;
+      file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    std::fs::File::open(dir)?.sync_all()
+  }
+}
+
+/// The kernel's boot id, or an empty string where `/proc` does not offer one.
+pub fn boot_id() -> String {
+  std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default()
+}
+
+/// FNV-1a over `bytes`, as 16 hex digits. Stable across Rust releases, unlike `DefaultHasher`,
+/// and only ever compared with itself, so a 64-bit non-cryptographic digest is enough.
+pub fn digest(bytes: &[u8]) -> String {
+  let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+  for &b in bytes {
+    hash ^= u64::from(b);
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+  }
+  const HEX: &[u8; 16] = b"0123456789abcdef";
+  let mut out = String::with_capacity(16);
+  for shift in (0..16).rev() {
+    out.push(HEX[((hash >> (shift * 4)) & 0xf) as usize] as char);
+  }
+  out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("pigeond-state-test").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  #[test]
+  fn saves_and_loads_atomically() {
+    let dir = scratch("roundtrip");
+    let path = dir.join("state.json");
+    let (empty, warning) = State::load(&path);
+    assert_eq!(empty, State::default());
+    assert!(warning.is_none());
+
+    let state = State {
+      boot_id: "b".to_string(),
+      applied_version: Some(4),
+      applied_digest: digest(b"{}"),
+      table_digests: BTreeMap::from([("ipd_layout".to_string(), digest(b"[]"))]),
+      interval_secs: Some(30),
+      attempt_version: None,
+      attempts: 0,
+    };
+    state.save(&path).unwrap();
+    assert_eq!(State::load(&path).0, state);
+    assert!(!dir.join("state.json.tmp").exists());
+  }
+
+  #[test]
+  fn a_corrupt_file_is_a_fresh_start() {
+    let dir = scratch("corrupt");
+    let path = dir.join("state.json");
+    std::fs::write(&path, b"{not json").unwrap();
+    let (state, warning) = State::load(&path);
+    assert_eq!(state, State::default());
+    assert!(warning.is_some());
+  }
+
+  #[test]
+  fn digest_is_fnv1a() {
+    assert_eq!(digest(b""), "cbf29ce484222325");
+    assert_eq!(digest(b"a"), "af63dc4c8601ec8c");
+  }
+
+  #[test]
+  fn boot_id_is_read_on_linux() {
+    if Path::new("/proc/sys/kernel/random/boot_id").exists() {
+      assert_eq!(boot_id().len(), 36);
+    }
+  }
+}
