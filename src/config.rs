@@ -70,23 +70,23 @@ impl Config {
         return Err(at("expected key = value"));
       };
       let key = key.trim();
-      let value = parse_value(value.trim()).map_err(|e| at(e))?;
+      let value = parse_value(value.trim()).map_err(at)?;
       match key {
-        "endpoint" => endpoint = Some(value.string().map_err(|e| at(e))?),
-        "pigeon_id" => pigeon_id = Some(value.string().map_err(|e| at(e))?),
-        "token_file" => token_file = PathBuf::from(value.string().map_err(|e| at(e))?),
-        "state_file" => state_file = PathBuf::from(value.string().map_err(|e| at(e))?),
-        "default_interval_secs" => default_interval_secs = value.int().map_err(|e| at(e))?,
+        "endpoint" => endpoint = Some(value.string().map_err(at)?),
+        "pigeon_id" => pigeon_id = Some(value.string().map_err(at)?),
+        "token_file" => token_file = PathBuf::from(value.string().map_err(at)?),
+        "state_file" => state_file = PathBuf::from(value.string().map_err(at)?),
+        "default_interval_secs" => default_interval_secs = value.int().map_err(at)?,
         "apply" => {
-          apply = match value.string().map_err(|e| at(e))?.as_str() {
+          apply = match value.string().map_err(at)?.as_str() {
             "redis" => ApplyMode::Redis,
             "noop" => ApplyMode::Noop,
             _ => return Err(at("apply must be \"redis\" or \"noop\"")),
           }
         }
-        "redis" => redis = parse_redis(&value.string().map_err(|e| at(e))?).map_err(|e| at(e))?,
-        "redis_notify_channel" => redis_notify_channel = Some(value.string().map_err(|e| at(e))?),
-        "health_file" => health_file = Some(PathBuf::from(value.string().map_err(|e| at(e))?)),
+        "redis" => redis = parse_redis(&value.string().map_err(at)?).map_err(at)?,
+        "redis_notify_channel" => redis_notify_channel = Some(value.string().map_err(at)?),
+        "health_file" => health_file = Some(PathBuf::from(value.string().map_err(at)?)),
         _ => return Err(at("unknown key")),
       }
     }
