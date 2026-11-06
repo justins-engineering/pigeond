@@ -4,6 +4,7 @@
 //! config to the sign, reports the applied config back, and sends telemetry and its own logs,
 //! speaking the same device contract as the Zephyr `pigeon` library.
 
+pub mod apply;
 pub mod backoff;
 pub mod config;
 pub mod resp;
