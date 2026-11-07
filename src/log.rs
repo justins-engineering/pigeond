@@ -3,29 +3,52 @@
 //!
 //! Warnings and errors are also kept for upload to the pigeon's log route, which takes opaque
 //! chunks; here they are plain UTF-8 lines. Every chunk is a billable message, so information
-//! lines stay local and at most one chunk goes per round.
+//! lines stay local, a line that repeats the one before it is not kept again (a fault that
+//! warns every round would otherwise send a chunk every round), and at most one chunk goes per
+//! round.
 
 use std::sync::Mutex;
 
 use crate::wire::MAX_LOG_CHUNK_BYTES;
 
 static PENDING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// The last line logged at any level, so a repeat is told from a fault that came back.
+static PREVIOUS: Mutex<String> = Mutex::new(String::new());
 
 /// A warning: something failed and will be retried.
 pub fn warn(msg: &str) {
   emit("<4>", msg);
-  keep("W ", msg);
+  if !repeats(msg) {
+    keep("W ", msg);
+  }
 }
 
 /// An error: something the operator has to fix.
 pub fn error(msg: &str) {
   emit("<3>", msg);
-  keep("E ", msg);
+  if !repeats(msg) {
+    keep("E ", msg);
+  }
 }
 
 /// Normal operation worth one line.
 pub fn info(msg: &str) {
   emit("<6>", msg);
+  repeats(msg);
+}
+
+/// Whether `msg` is the line logged just before, remembering it either way. The journal still
+/// gets every line; only the upload skips a repeat.
+fn repeats(msg: &str) -> bool {
+  let Ok(mut previous) = PREVIOUS.lock() else {
+    return false;
+  };
+  if *previous == msg {
+    return true;
+  }
+  previous.clear();
+  previous.push_str(msg);
+  false
 }
 
 fn emit(prefix: &str, msg: &str) {

@@ -31,7 +31,9 @@ under 5 s):
    id tells a reboot from a daemon restart.
 3. On a clean apply, `POST <endpoint>/shadow` with the config as applied and the version.
 4. Take a telemetry reading and send everything pending as one batch with `age_secs`.
-5. Upload new warnings and errors as one log chunk, if there are any.
+5. Upload new warnings and errors as one log chunk, if there are any. A line that repeats the one
+   logged just before it is not uploaded again, so a fault that warns every round (Redis down)
+   costs one chunk, not one a round.
 
 A config that fails to validate or to write is never reported as applied, and the old one keeps
 running; each `target_version` gets three tries (an unreachable Redis does not count), and a new
