@@ -1,5 +1,6 @@
 //! HTTPS to the pigeon's device routes, with the bearer token on every request.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use crate::backoff::Failure;
@@ -34,6 +35,8 @@ pub struct Client {
   agent: ureq::Agent,
   endpoint: String,
   authorization: String,
+  /// What went wrong with the last request, when it got no usable answer.
+  last_failure: Cell<Option<&'static str>>,
 }
 
 impl Client {
@@ -51,7 +54,15 @@ impl Client {
       agent,
       endpoint: endpoint.to_string(),
       authorization: authorization(token),
+      last_failure: Cell::new(None),
     }
+  }
+
+  /// Why the last request got no usable answer (`dns`, `connect`, `timeout`, `tls`, `5xx`, ...),
+  /// so a field log tells a clock before NTP or a missing root from a failing backend. `None`
+  /// after any answer the daemon could act on.
+  pub fn last_failure(&self) -> Option<&'static str> {
+    self.last_failure.get()
   }
 
   /// Replaces the token, after a `401` sent the daemon back to its token file.
@@ -70,7 +81,7 @@ impl Client {
       .agent
       .get(&self.url(path))
       .header("Authorization", &self.authorization);
-    finish(request.call())
+    self.finish(request.call())
   }
 
   /// `POST <endpoint><path>` with `body`, returning the response body.
@@ -80,7 +91,7 @@ impl Client {
       .post(&self.url(path))
       .header("Authorization", &self.authorization)
       .header("Content-Type", content_type);
-    finish(request.send(body))
+    self.finish(request.send(body))
   }
 
   fn url(&self, path: &str) -> String {
@@ -88,6 +99,40 @@ impl Client {
     url.push_str(&self.endpoint);
     url.push_str(path);
     url
+  }
+
+  fn finish(
+    &self,
+    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+  ) -> Result<Vec<u8>, CallError> {
+    self.last_failure.set(None);
+    let mut response = match result {
+      Ok(r) => r,
+      Err(e) => {
+        self.last_failure.set(Some(kind(&e)));
+        return Err(CallError::Retry(Failure::Transient));
+      }
+    };
+    let status = response.status().as_u16();
+    match status {
+      300..=399 => self.last_failure.set(Some("redirect")),
+      500.. => self.last_failure.set(Some("5xx")),
+      _ => {}
+    }
+    let read = |response: &mut ureq::http::Response<ureq::Body>| {
+      response
+        .body_mut()
+        .with_config()
+        .limit(MAX_RESPONSE_BYTES)
+        .read_to_vec()
+    };
+    match status {
+      200..=299 => read(&mut response).map_err(|e| {
+        self.last_failure.set(Some(kind(&e)));
+        CallError::Retry(Failure::Transient)
+      }),
+      _ => outcome(&response, status),
+    }
   }
 }
 
@@ -98,20 +143,40 @@ fn authorization(token: &str) -> String {
   value
 }
 
-fn finish(
-  result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<Vec<u8>, CallError> {
-  let Ok(mut response) = result else {
-    return Err(CallError::Retry(Failure::Transient));
-  };
-  let status = response.status().as_u16();
+/// A short name for a failure, never quoting the error: it may carry the URL.
+fn kind(error: &ureq::Error) -> &'static str {
+  use std::io::ErrorKind;
+  match error {
+    ureq::Error::HostNotFound => "dns",
+    ureq::Error::ConnectionFailed => "connect",
+    ureq::Error::Timeout(_) => "timeout",
+    ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::Pem(_) => "tls",
+    ureq::Error::Protocol(_) | ureq::Error::Http(_) | ureq::Error::LargeResponseHeader(..) => {
+      "protocol"
+    }
+    ureq::Error::BodyExceedsLimit(_) | ureq::Error::BodyStalled => "body",
+    ureq::Error::Io(e) => match e.kind() {
+      ErrorKind::ConnectionRefused
+      | ErrorKind::ConnectionReset
+      | ErrorKind::ConnectionAborted
+      | ErrorKind::NotConnected
+      | ErrorKind::HostUnreachable
+      | ErrorKind::NetworkUnreachable
+      | ErrorKind::AddrNotAvailable => "connect",
+      ErrorKind::TimedOut | ErrorKind::WouldBlock => "timeout",
+      // rustls reports a failed handshake, a bad certificate or a clock outside its validity
+      // window as InvalidData.
+      ErrorKind::InvalidData => "tls",
+      // getaddrinfo failures have no ErrorKind of their own on stable Rust.
+      _ if e.to_string().starts_with("failed to lookup address") => "dns",
+      _ => "network",
+    },
+    _ => "other",
+  }
+}
+
+fn outcome(response: &ureq::http::Response<ureq::Body>, status: u16) -> Result<Vec<u8>, CallError> {
   match status {
-    200..=299 => response
-      .body_mut()
-      .with_config()
-      .limit(MAX_RESPONSE_BYTES)
-      .read_to_vec()
-      .map_err(|_| CallError::Retry(Failure::Transient)),
     401 => Err(CallError::Retry(Failure::Auth)),
     429 => {
       let retry_after = response
@@ -123,5 +188,45 @@ fn finish(
     }
     400..=499 => Err(CallError::Refused(status)),
     _ => Err(CallError::Retry(Failure::Transient)),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::io::{Read, Write};
+
+  fn endpoint(port: u16) -> String {
+    let mut s = String::from("https://127.0.0.1:");
+    s.push_str(&port.to_string());
+    s.push_str("/device/pigeons/x");
+    s
+  }
+
+  #[test]
+  fn a_failure_names_its_kind() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let client = Client::new(&endpoint(port), "t", false);
+    assert_eq!(
+      client.get("/shadow"),
+      Err(CallError::Retry(Failure::Transient))
+    );
+    assert_eq!(client.last_failure(), Some("connect"));
+
+    // Plain HTTP where TLS was expected: what a broken handshake looks like.
+    let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = plain.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+      for mut s in plain.incoming().flatten() {
+        let mut buf = [0u8; 512];
+        let _ = s.read(&mut buf);
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+      }
+    });
+    let client = Client::new(&endpoint(port), "t", false);
+    assert!(client.get("/shadow").is_err());
+    assert_eq!(client.last_failure(), Some("tls"));
   }
 }

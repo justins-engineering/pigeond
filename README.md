@@ -79,7 +79,9 @@ Each reading is one billable message, batched or not.
   replacing `/etc/pigeond/token`: `pigeond-token.path` restarts the daemon when the file changes,
   because the `LoadCredential=` copy it reads is made only at service start.
 - `429`: hold for `Retry-After`.
-- A network error or `5xx`: 5 s, doubling up to the poll interval.
+- A network error or `5xx`: 5 s, doubling up to the poll interval. The warning names the kind
+  (`dns`, `connect`, `timeout`, `tls`, `5xx`, ...), so a clock before NTP or a root missing from
+  the bundle reads differently from a failing backend.
 
 Every hold adds up to half again at random. The failed-auth limit is 10 a minute per source
 address, and signs behind one NAT that were provisioned together also expire together: without

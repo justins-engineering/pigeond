@@ -198,8 +198,11 @@ impl Agent {
         log::warn(&log::line(&["rate limited (429), holding ", &secs, " s"]));
       }
       CallError::Retry(Failure::Transient) => {
+        let kind = self.client.last_failure().unwrap_or("bad answer");
         log::warn(&log::line(&[
-          "backend unreachable or failing, retrying in ",
+          "backend unreachable or failing (",
+          kind,
+          "), retrying in ",
           &secs,
           " s",
         ]));
