@@ -52,8 +52,9 @@ config is left alone, and only tables whose content changed are rewritten.
 text, all in one `MULTI`/`EXEC`, then optionally `PUBLISH`es the table names. The sign
 software's real key layout, its reload signal and the XML files are the vendor's to name; one
 key per table is the shape those grow from. `apply = "noop"` accepts every config and writes
-nothing, for a bench with no sign software. `firmware` is not applied and is left out of the
-reported config.
+nothing, for a bench with no sign software. The reported `current_config` carries only what the
+daemon applies, `telemetry_interval` and the five tables: `firmware`, `reboot`, `log` and any
+other key are not acted on, so they are left out rather than reported as done.
 
 ### Telemetry
 

@@ -56,8 +56,9 @@ pub struct Plan {
   pub tables: Vec<Table>,
   /// `telemetry_interval`, when the config sets one.
   pub interval_secs: Option<u64>,
-  /// What to report back as `current_config`: the config as applied. `firmware` is left out
-  /// because this client does not apply firmware, and reporting it would claim it had.
+  /// What to report back as `current_config`: the config as applied, so only
+  /// `telemetry_interval` and the tables. Anything else (`firmware`, `reboot`, `log`) is left
+  /// out because this client does not act on it, and reporting it would claim it had.
   pub applied: serde_json::Value,
 }
 
@@ -90,8 +91,11 @@ pub fn plan(target_config: &str) -> Result<Plan, ApplyError> {
     let digest = digest(json.as_bytes());
     tables.push(Table { key, json, digest });
   }
-  let mut applied = object.clone();
-  applied.remove("firmware");
+  let applied: serde_json::Map<String, serde_json::Value> = object
+    .iter()
+    .filter(|(k, _)| *k == "telemetry_interval" || TABLES.contains(&k.as_str()))
+    .map(|(k, v)| (k.clone(), v.clone()))
+    .collect();
   Ok(Plan {
     tables,
     interval_secs,
@@ -214,10 +218,12 @@ mod tests {
   use super::*;
 
   #[test]
-  fn plan_splits_the_tables_and_keeps_the_rest() {
-    let plan =
-      plan(r#"{"telemetry_interval":30,"ipd_layout":{"rows":2},"ipd_schedules":[],"firmware":{}}"#)
-        .unwrap();
+  fn plan_splits_the_tables_and_reports_only_what_it_applies() {
+    let text = concat!(
+      r#"{"telemetry_interval":30,"ipd_layout":{"rows":2},"ipd_schedules":[],"#,
+      r#""firmware":{},"reboot":true,"firmware_repush":2,"log":"debug"}"#
+    );
+    let plan = plan(text).unwrap();
     assert_eq!(plan.interval_secs, Some(30));
     let keys: Vec<_> = plan.tables.iter().map(|t| t.key).collect();
     assert_eq!(keys, ["ipd_layout", "ipd_schedules"]);
