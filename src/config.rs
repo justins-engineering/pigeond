@@ -226,7 +226,10 @@ fn check_endpoint(endpoint: &str, pigeon_id: Option<&str>, allow_http: bool) -> 
   let Some((base, id)) = endpoint.rsplit_once('/') else {
     return Err("endpoint must end in /device/pigeons/<pigeon_id>".to_string());
   };
-  if !base.ends_with("/device/pigeons") || id.is_empty() {
+  // A pigeon id is hex; refusing anything else catches a template's placeholder before the
+  // daemon sends a doomed request that spends the site's shared failed-auth budget.
+  let id_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+  if !base.ends_with("/device/pigeons") || id.is_empty() || !id.chars().all(id_char) {
     return Err("endpoint must end in /device/pigeons/<pigeon_id>".to_string());
   }
   if pigeon_id.is_some_and(|p| p != id) {
@@ -317,6 +320,8 @@ mod tests {
     assert!(with("endpoint\n").is_err());
     assert!(Config::parse("endpoint = \"https://x/device/pigeons/\"\n", false).is_err());
     assert!(Config::parse("endpoint = \"https://x/pigeons/abc\"\n", false).is_err());
+    let template = "endpoint = \"https://x/device/pigeons/<pigeon_id>\"\n";
+    assert!(Config::parse(template, false).is_err());
   }
 
   #[test]
