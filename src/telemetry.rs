@@ -2,6 +2,7 @@
 //! a batch with each reading's age, so an outage delays readings instead of losing them.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -58,15 +59,31 @@ impl Health for NoHealth {
   fn sample(&mut self, _out: &mut BTreeMap<String, String>) {}
 }
 
+/// Most of the health file read each round. A file that is appended to rather than rewritten
+/// would otherwise be read whole, however large it grew.
+pub const MAX_HEALTH_FILE_BYTES: u64 = MAX_TELEMETRY_BATCH_BYTES as u64;
+
 /// Reads `key=value` lines from a file the sign software (or a script) keeps current; `#`
-/// starts a comment line.
+/// starts a comment line. Only the first [`MAX_HEALTH_FILE_BYTES`] are read, up to the last
+/// whole line.
 pub struct FileHealth {
+  /// The file to read.
   pub path: PathBuf,
 }
 
 impl Health for FileHealth {
   fn sample(&mut self, out: &mut BTreeMap<String, String>) {
-    let Ok(text) = std::fs::read_to_string(&self.path) else {
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&self.path)
+      .and_then(|f| f.take(MAX_HEALTH_FILE_BYTES).read_to_end(&mut bytes));
+    if read.is_err() {
+      return;
+    }
+    if bytes.len() as u64 == MAX_HEALTH_FILE_BYTES {
+      let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+      bytes.truncate(whole);
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
       return;
     };
     for line in text.lines() {
@@ -265,6 +282,15 @@ mod tests {
     assert!(merge_health(&mut out, health), "the over-long key is a cut");
     assert_eq!(out["uptime_s"], "5", "the daemon's own key wins");
     assert_eq!(out.len(), 3, "the over-long key is left out");
+    let mut grown = String::new();
+    while grown.len() < 3 * MAX_HEALTH_FILE_BYTES as usize {
+      grown.push_str("lux=1200\n");
+    }
+    std::fs::write(&path, grown).unwrap();
+    let mut capped = BTreeMap::new();
+    FileHealth { path: path.clone() }.sample(&mut capped);
+    assert_eq!(capped["lux"], "1200", "a grown file is read up to the cap");
+
     let mut none = BTreeMap::new();
     FileHealth {
       path: dir.join("missing"),
