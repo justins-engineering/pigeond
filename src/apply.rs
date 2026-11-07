@@ -17,11 +17,17 @@ pub const TABLES: [&str; 5] = [
   "ipd_schedules",
 ];
 
-/// Why an apply failed, as a short code for the `apply_error` telemetry key.
+/// Why an apply failed, as a short code for the `apply_error` telemetry key. Codes starting
+/// `bad_` or `not_` refuse the config itself; every other code (`redis_*`) is the sign's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyError(pub String);
 
 impl ApplyError {
+  /// Whether the config is at fault, so retrying the same config cannot help.
+  pub fn is_config_fault(&self) -> bool {
+    self.0.starts_with("bad_") || self.0.starts_with("not_")
+  }
+
   fn code(code: &str) -> ApplyError {
     ApplyError(code.to_string())
   }
@@ -136,14 +142,17 @@ impl RedisApply {
   fn write(&self, tables: &[&Table]) -> Result<(), ApplyError> {
     let mut conn = Conn::connect(&self.addr).map_err(|_| ApplyError::code("redis_down"))?;
     let failed = || ApplyError::code("redis_error");
-    expect_ok(conn.cmd(&[b"MULTI"]).map_err(|_| failed())?)?;
+    match conn.cmd(&[b"MULTI"]).map_err(|_| failed())? {
+      Reply::Simple(s) if s == "OK" => {}
+      other => return Err(unexpected(&other)),
+    }
     for table in tables {
       let reply = conn.cmd(&[b"SET", table.key.as_bytes(), table.json.as_bytes()]);
       match reply.map_err(|_| failed())? {
         Reply::Simple(s) if s == "QUEUED" => {}
-        _ => {
+        other => {
           let _ = conn.cmd(&[b"DISCARD"]);
-          return Err(failed());
+          return Err(unexpected(&other));
         }
       }
     }
@@ -151,7 +160,7 @@ impl RedisApply {
       Reply::Array(Some(items))
         if items.len() == tables.len()
           && items.iter().all(|r| *r == Reply::Simple("OK".to_string())) => {}
-      _ => return Err(failed()),
+      other => return Err(unexpected(&other)),
     }
     if let Some(channel) = &self.notify_channel {
       let mut names = String::with_capacity(tables.len() * 16);
@@ -170,10 +179,13 @@ impl RedisApply {
   }
 }
 
-fn expect_ok(reply: Reply) -> Result<(), ApplyError> {
+/// The code for a reply that is not the expected one. The two a sign meets in the field get
+/// their own: a Redis that wants a password, and one still loading its data at boot.
+fn unexpected(reply: &Reply) -> ApplyError {
   match reply {
-    Reply::Simple(s) if s == "OK" => Ok(()),
-    _ => Err(ApplyError::code("redis_error")),
+    Reply::Error(e) if e.starts_with("NOAUTH") => ApplyError::code("redis_noauth"),
+    Reply::Error(e) if e.starts_with("LOADING") => ApplyError::code("redis_loading"),
+    _ => ApplyError::code("redis_error"),
   }
 }
 
@@ -235,6 +247,27 @@ mod tests {
       code(r#"{"ipd_conditions":null}"#),
       "bad_table:ipd_conditions"
     );
+  }
+
+  #[test]
+  fn only_a_refused_config_is_the_configs_fault() {
+    assert!(plan("{").unwrap_err().is_config_fault());
+    assert!(plan(r#"{"ipd_layout":1}"#).unwrap_err().is_config_fault());
+    let error = |text: &str| unexpected(&Reply::Error(text.to_string()));
+    assert_eq!(error("NOAUTH Authentication required.").0, "redis_noauth");
+    assert_eq!(
+      error("LOADING Redis is loading the dataset").0,
+      "redis_loading"
+    );
+    assert_eq!(error("OOM command not allowed").0, "redis_error");
+    for code in [
+      "redis_down",
+      "redis_noauth",
+      "redis_loading",
+      "redis_notify",
+    ] {
+      assert!(!ApplyError::code(code).is_config_fault(), "{code}");
+    }
   }
 
   #[test]

@@ -404,10 +404,11 @@ impl Agent {
       .map(|_| ())
   }
 
-  /// Counts a failed apply against the budget, except an unreachable Redis, which is the
-  /// sign's state rather than the config's fault and must not use up a good config's tries.
+  /// Counts a failed apply against the budget only when the config is at fault. A Redis that is
+  /// down, wants a password, is still loading or missed the notify is the sign's state, and
+  /// must not use up a good config's tries; the apply is retried every round until it lands.
   fn fail_attempt(&mut self, version: i32, error: ApplyError) {
-    if error.0 != "redis_down" {
+    if error.is_config_fault() {
       if self.state.attempt_version == Some(version) {
         self.state.attempts = self.state.attempts.saturating_add(1);
       } else {

@@ -191,6 +191,33 @@ fn redis_down_keeps_the_budget_and_recovers() {
 }
 
 #[test]
+fn a_redis_refusal_keeps_the_budget_and_recovers() {
+  let dir = scratch("redis-refusal");
+  let dovecote = MockDovecote::start(TOKEN);
+  let redis = MockRedis::tcp();
+  redis.log.lock().unwrap().refuse_set = true;
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .put_target(r#"{"ipd_layout":{}}"#);
+  let mut agent = agent(&dir, &dovecote, redis_apply(&redis), "boot-1");
+  for _ in 0..5 {
+    agent.tick(Instant::now());
+  }
+  assert_eq!(
+    agent.apply_status,
+    ApplyStatus::Error("redis_error".to_string())
+  );
+  assert_eq!(agent.state.attempts, 0, "not the config's fault");
+
+  redis.log.lock().unwrap().refuse_set = false;
+  agent.tick(Instant::now());
+  assert_eq!(agent.apply_status, ApplyStatus::Ok);
+  assert_eq!(dovecote.pigeon.lock().unwrap().current_version, 2);
+}
+
+#[test]
 fn a_failed_report_is_retried_without_reapplying() {
   let dir = scratch("report-retry");
   let dovecote = MockDovecote::start(TOKEN);

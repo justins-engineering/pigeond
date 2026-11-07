@@ -36,8 +36,10 @@ under 5 s):
    costs one chunk, not one a round.
 
 A config that fails to validate or to write is never reported as applied, and the old one keeps
-running; each `target_version` gets three tries (an unreachable Redis does not count), and a new
-version reopens them.
+running; each `target_version` gets three tries, and a new version reopens them. Only a config
+that fails to validate spends a try: a Redis that is down, wants a password (`redis_noauth`), is
+still loading (`redis_loading`) or misses the notify is the sign's state, so the write is retried
+every round until it lands.
 
 ### The sign's config
 
