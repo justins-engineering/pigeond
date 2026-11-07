@@ -155,9 +155,9 @@ fn serve<S: Read + Write>(stream: S, log: Arc<Mutex<RedisLog>>) {
   }
 }
 
-/// A fresh directory under the system temp dir for one test.
+/// A fresh directory for one test under cargo's own `target/tmp`, not the system temp dir.
 pub fn scratch(name: &str) -> PathBuf {
-  let dir = std::env::temp_dir().join("pigeond-it").join(name);
+  let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
   let _ = std::fs::remove_dir_all(&dir);
   std::fs::create_dir_all(&dir).unwrap();
   dir

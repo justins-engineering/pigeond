@@ -264,8 +264,7 @@ mod tests {
 
   #[test]
   fn file_health_reads_key_value_lines() {
-    let dir = std::env::temp_dir().join("pigeond-health-test");
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = crate::test_dir("health");
     let path = dir.join("health");
     let long = "k".repeat(200);
     let mut text = String::from("# sign health\nbrightness = 80\nlux=1200\nuptime_s=999\n");

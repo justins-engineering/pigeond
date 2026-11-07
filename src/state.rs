@@ -98,10 +98,7 @@ mod tests {
   use super::*;
 
   fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join("pigeond-state-test").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir(&["state-", name].concat())
   }
 
   #[test]

@@ -333,8 +333,7 @@ mod tests {
 
   #[test]
   fn token_file_is_trimmed_and_checked() {
-    let dir = std::env::temp_dir().join("pigeond-config-test");
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = crate::test_dir("config");
     let path = dir.join("token");
     std::fs::write(&path, "AQID-_x\n").unwrap();
     assert_eq!(read_token(&path).unwrap(), "AQID-_x");

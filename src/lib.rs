@@ -14,3 +14,16 @@ pub mod resp;
 pub mod state;
 pub mod telemetry;
 pub mod wire;
+
+/// A scratch directory for one unit test under the crate's own `target/`, not the system temp
+/// directory, which can be a small tmpfs shared with everything else on the machine.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> std::path::PathBuf {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("target")
+    .join("test-tmp")
+    .join(name);
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  dir
+}
