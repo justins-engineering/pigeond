@@ -1,0 +1,119 @@
+# pigeond
+
+A PidgeIoT pigeon for embedded Linux. One small daemon per sign: it polls the pigeon's shadow
+over HTTPS, writes a new target config into the sign's Redis, reports the applied config back,
+and sends telemetry and its own warnings. It speaks the same device contract as the Zephyr
+`pigeon` library; the PidgeIoT repository's `docs/api.md` (Device API) is the authority.
+
+The name is provisional.
+
+## Licence
+
+None yet. The licence is an open decision (the plan recommends its own repository under
+Apache-2.0, after counsel), so the repository carries no LICENSE file and the Yocto recipe says
+`CLOSED`.
+
+That decision is also why the wire shapes in `src/wire.rs` are copied rather than imported:
+PidgeIoT's `capsules` crate is AGPL-3.0-only, and its lockfile needs Rust 1.89, which older Yocto
+toolchains do not carry. Copying a dozen fields keeps this client's licence its own and its
+lockfile at Rust 1.85. The paired definitions are `capsules::PigeonShadow`,
+`PigeonShadowReportRequest`, `TelemetryBatch` and the `MAX_*` caps; change both sides together.
+
+## What it does
+
+Each round, at the applied config's `telemetry_interval` (else `default_interval_secs`, never
+under 5 s):
+
+1. `GET <endpoint>/shadow`. The route sends no ETag, so the version is the change test.
+2. Apply when `target_version` differs from `current_version`, in either direction. A version
+   already applied under this boot is only reported. After a reboot the Redis tables are written
+   again even when in sync, because the sign reloads its XML into Redis at boot; the kernel boot
+   id tells a reboot from a daemon restart.
+3. On a clean apply, `POST <endpoint>/shadow` with the config as applied and the version.
+4. Take a telemetry reading and send everything pending as one batch with `age_secs`.
+5. Upload new warnings and errors as one log chunk, if there are any.
+
+A config that fails to validate or to write is never reported as applied, and the old one keeps
+running; each `target_version` gets three tries (an unreachable Redis does not count), and a new
+version reopens them.
+
+### The sign's config
+
+Five top-level keys of `target_config`, one per table, each a JSON object or array:
+`ipd_layout`, `ipd_data_items`, `ipd_conditions`, `ipd_thresholds`, `ipd_schedules`. Top-level
+keys so a flock can share one table while a sign overrides another. A table absent from the
+config is left alone, and only tables whose content changed are rewritten.
+
+`apply = "redis"` writes each table as one Redis string key of the same name holding its JSON
+text, all in one `MULTI`/`EXEC`, then optionally `PUBLISH`es the table names. The sign
+software's real key layout, its reload signal and the XML files are the vendor's to name; one
+key per table is the shape those grow from. `apply = "noop"` accepts every config and writes
+nothing, for a bench with no sign software. `firmware` is not applied and is left out of the
+reported config.
+
+### Telemetry
+
+| Key | |
+|---|---|
+| `uptime_s` | `/proc/uptime` |
+| `boot_id` | first 8 characters of the kernel boot id |
+| `agent_version` | this build |
+| `applied_version` | last cleanly applied `target_version`, or `none` |
+| `apply_state`, `apply_error` | `none`, `ok` or `error` with a short code |
+| `redis` | `ok` or `down`, from a `PING` |
+| anything else | the sign-health hook: `key=value` lines from `health_file` |
+
+The hook is the `Health` trait; it cannot overwrite the daemon's keys. Readings taken while the
+backend is unreachable are kept (up to 64, a day old at most) and arrive later with their ages.
+Each reading is one billable message, batched or not.
+
+### Failures
+
+- `401`: hold 60 s, doubling to 15 min, and re-read the token file, so a refreshed token installs
+  by replacing the file.
+- `429`: hold for `Retry-After`.
+- A network error or `5xx`: 5 s, doubling up to the poll interval.
+
+Every hold adds up to half again at random. The failed-auth limit is 10 a minute per source
+address, and signs behind one NAT that were provisioned together also expire together: without
+the jitter they would retry in step and lock the site out. No failure clears config, state or
+token.
+
+Tokens expire a year after they are minted, and there is no device route to rotate one yet, so
+a token file has to be replaced before then.
+
+## Running it
+
+```sh
+pigeond --config /etc/pigeond/pigeond.toml
+pigeond --config dev.toml --dev --once   # http:// endpoint, one round, exit 0 if it got through
+```
+
+The configuration template with every key is
+`meta-pidgeond/recipes-connectivity/pigeond/files/pigeond.toml`, and the systemd unit sits
+beside it. The token is its own file, one line, root-owned and readable by the `pigeond` group;
+it is never logged.
+
+## Building
+
+```sh
+cargo test
+scripts/build-static.sh     # dist/pigeond-<version>-<target>.tar.gz and .sha256
+```
+
+The script builds static musl binaries for `x86_64-unknown-linux-musl` and
+`armv7-unknown-linux-musleabihf`, adding the rustup targets if needed. It needs clang, for ring's
+C code; the armv7 build links with the toolchain's own `rust-lld`. About 1.8 MB and 1.2 MB.
+
+`meta-pidgeond/` is the Yocto layer that installs the tarball; see its README.
+
+## Dependencies
+
+- `serde`, `serde_json`: the wire shapes and the state file.
+- `ureq` with `rustls` (ring, bundled webpki roots): blocking HTTPS with no async runtime, no
+  OpenSSL and no dependence on the image's CA store. The roots are frozen into the binary until a
+  new one ships.
+
+Everything else is `std`: the config file is a flat TOML subset parsed by hand, and Redis is
+spoken over a hand-written RESP2 client, because the `redis` crate needs Rust 1.88 and enables
+much more by default than the six commands used here.
