@@ -15,8 +15,11 @@ use crate::config::RedisAddr;
 /// One RESP2 reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
+  /// `+OK` and the like.
   Simple(String),
+  /// `-ERR ...`, without the dash.
   Error(String),
+  /// `:1`.
   Int(i64),
   /// `None` is the null bulk string.
   Bulk(Option<Vec<u8>>),
@@ -66,6 +69,7 @@ pub struct Conn {
 }
 
 impl Conn {
+  /// Connects with a 5 s read and write timeout, so a hung Redis cannot stall the loop.
   pub fn connect(addr: &RedisAddr) -> io::Result<Conn> {
     let stream = match addr {
       RedisAddr::Unix(path) => {

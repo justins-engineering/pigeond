@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
+/// The state file's contents. Every field defaults, so a file from an older build still loads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -18,6 +19,7 @@ pub struct State {
   /// The `target_version` last applied cleanly, and a digest of its whole config: a reset
   /// backend can hand out a version number again with different content.
   pub applied_version: Option<i32>,
+  /// Digest of the whole `target_config` text of `applied_version`.
   pub applied_digest: String,
   /// Digest of each table as last written, so an apply rewrites only the tables that changed.
   pub table_digests: BTreeMap<String, String>,
@@ -25,6 +27,7 @@ pub struct State {
   pub interval_secs: Option<u64>,
   /// Failed applies of `attempt_version`, bounded by the apply budget.
   pub attempt_version: Option<i32>,
+  /// How many applies of `attempt_version` failed through the config's own fault.
   pub attempts: u32,
 }
 

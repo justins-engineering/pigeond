@@ -13,9 +13,13 @@ use std::collections::BTreeMap;
 /// needs a second parse; unknown fields are ignored so the backend can add to the response.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Shadow {
+  /// Version of `target_config`; moves only when the config changes.
   pub target_version: i32,
+  /// The version the device last reported applying.
   pub current_version: i32,
+  /// What the device should run, as JSON text.
   pub target_config: String,
+  /// What the device last reported running, as JSON text.
   pub current_config: String,
 }
 
@@ -23,13 +27,16 @@ pub struct Shadow {
 /// `target_version` it came from echoed back.
 #[derive(Debug, Serialize)]
 pub struct ShadowReport<'a> {
+  /// The config as applied.
   pub current_config: &'a serde_json::Value,
+  /// The `target_version` applied.
   pub current_version: i32,
 }
 
 /// `POST <endpoint>/telemetry`, batch form.
 #[derive(Debug, Serialize)]
 pub struct TelemetryBatch<'a> {
+  /// The readings, oldest first.
   pub reports: &'a [TelemetryReading],
 }
 
@@ -37,15 +44,21 @@ pub struct TelemetryBatch<'a> {
 /// needs no wall clock; the server clamps it to a day.
 #[derive(Debug, Clone, Serialize)]
 pub struct TelemetryReading {
+  /// Seconds between taking the reading and sending it.
   pub age_secs: u64,
+  /// Key to value, both strings.
   pub metrics: BTreeMap<String, String>,
 }
 
 /// Most keys one report may carry, and across one batch.
 pub const MAX_TELEMETRY_KEYS: usize = 128;
+/// Longest key. The backend refuses the whole report over any of these caps.
 pub const MAX_TELEMETRY_KEY_BYTES: usize = 128;
+/// Longest value.
 pub const MAX_TELEMETRY_VALUE_BYTES: usize = 1024;
+/// Most readings in one batch.
 pub const MAX_TELEMETRY_BATCH_READINGS: usize = 64;
+/// Largest batch body.
 pub const MAX_TELEMETRY_BATCH_BYTES: usize = 16 * 1024;
 /// Readings older than this are clamped by the server, so holding them longer buys nothing.
 pub const MAX_TELEMETRY_BACKDATE_SECS: u64 = 86_400;

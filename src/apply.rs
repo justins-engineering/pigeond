@@ -44,8 +44,11 @@ impl ApplyError {
 /// One table to write: its key, its JSON text, and that text's digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
+  /// One of [`TABLES`].
   pub key: &'static str,
+  /// The table as canonical JSON text, what gets written.
   pub json: String,
+  /// Digest of `json`, to tell a changed table from an unchanged one.
   pub digest: String,
 }
 
@@ -137,6 +140,7 @@ impl Apply for NoopApply {
 /// `MULTI`/`EXEC`. The sign software's real key layout is not known yet; one key per table is
 /// the shape that a later rename-swap or per-field mapping can grow from.
 pub struct RedisApply {
+  /// Where Redis listens.
   pub addr: RedisAddr,
   /// Published to with the written table names after a successful write, when set.
   pub notify_channel: Option<String>,

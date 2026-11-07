@@ -23,17 +23,22 @@ pub const APPLY_BUDGET: u32 = 3;
 pub enum ApplyStatus {
   /// Nothing applied since the daemon started.
   None,
+  /// The last apply landed.
   Ok,
+  /// The last apply failed, with its `apply_error` code.
   Error(String),
 }
 
 /// What a poll calls for, decided from the shadow and the state file alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+  /// In sync: nothing to write or report.
   Nothing,
-  /// Write the target. `full` rewrites every table; `report` echoes the version afterwards.
+  /// Write the target.
   Apply {
+    /// Rewrite every table, not only the changed ones.
     full: bool,
+    /// Echo the version back afterwards.
     report: bool,
   },
   /// Already applied, but the report-back did not land.
@@ -76,9 +81,11 @@ pub fn decide(shadow: &Shadow, state: &State, boot_id: &str, reapply_after_boot:
 
 /// The daemon.
 pub struct Agent {
+  /// The configuration file it was started with.
   pub config: Config,
   client: Client,
   apply: Box<dyn Apply>,
+  /// What it remembers across restarts, as last saved.
   pub state: State,
   boot_id: String,
   token_path: PathBuf,
@@ -86,6 +93,7 @@ pub struct Agent {
   /// The last request was refused with a `401`.
   auth_refused: bool,
   rng: Rng,
+  /// What the last apply did.
   pub apply_status: ApplyStatus,
   health: Box<dyn Health>,
   telemetry: Telemetry,
@@ -94,6 +102,8 @@ pub struct Agent {
 }
 
 impl Agent {
+  /// A daemon for `config`, loading its state file (a missing or corrupt one is a fresh start,
+  /// logged). `boot_id` is the kernel's, and `token_path` the file re-read after a `401`.
   pub fn new(
     config: Config,
     client: Client,

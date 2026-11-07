@@ -21,6 +21,7 @@ pub const MAX_HEALTH_BYTES: usize = MAX_TELEMETRY_BATCH_BYTES / 2;
 /// The hook for the sign's own health (brightness, light level, display state): whatever it
 /// adds rides along with every reading, through [`merge_health`].
 pub trait Health {
+  /// Adds this round's health keys to `out`. Called once per reading; must not block for long.
   fn sample(&mut self, out: &mut BTreeMap<String, String>);
 }
 
@@ -131,6 +132,7 @@ impl Telemetry {
     }
   }
 
+  /// Readings waiting for the backend.
   pub fn pending(&self) -> usize {
     self.pending.len()
   }

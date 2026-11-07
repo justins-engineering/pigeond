@@ -17,6 +17,7 @@ pub enum ApplyMode {
 /// How to reach Redis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RedisAddr {
+  /// A Unix socket path.
   Unix(PathBuf),
   /// `host:port`.
   Tcp(String),
@@ -31,10 +32,13 @@ pub struct Config {
   pub pigeon_id: Option<String>,
   /// The token file used when systemd has not passed the token as a credential.
   pub token_file: PathBuf,
+  /// Where [`crate::state::State`] is kept.
   pub state_file: PathBuf,
   /// Poll and telemetry cadence until a config carrying `telemetry_interval` is applied.
   pub default_interval_secs: u64,
+  /// Where configs go.
   pub apply: ApplyMode,
+  /// Redis, for [`ApplyMode::Redis`].
   pub redis: RedisAddr,
   /// When set, `PUBLISH`ed to after every Redis apply so the sign software can reload.
   pub redis_notify_channel: Option<String>,

@@ -37,6 +37,7 @@ pub struct Backoff {
 }
 
 impl Backoff {
+  /// Forgets every failure: the next one starts from its first hold.
   pub fn on_success(&mut self) {
     *self = Backoff::default();
   }
@@ -94,10 +95,12 @@ impl Rng {
     Rng::seeded(value)
   }
 
+  /// A generator with a fixed seed, for tests; a zero seed is replaced, as xorshift needs one.
   pub fn seeded(seed: u64) -> Rng {
     Rng(seed.max(1))
   }
 
+  /// The next value.
   pub fn next_u64(&mut self) -> u64 {
     let mut x = self.0;
     x ^= x << 13;
