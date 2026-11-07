@@ -261,7 +261,9 @@ impl Agent {
     }
     let mut health = BTreeMap::new();
     self.health.sample(&mut health);
-    merge_health(&mut m, health);
+    if merge_health(&mut m, health) {
+      log::warn("sign health cut to fit the telemetry caps");
+    }
     m
   }
 

@@ -13,6 +13,9 @@ use crate::wire::{
 
 /// Most keys a health hook may add to one reading, leaving room for the daemon's own.
 pub const MAX_HEALTH_KEYS: usize = 64;
+/// Most bytes of keys and values a health hook may add to one reading. Half the batch cap, so
+/// one reading always fits a batch with the daemon's own keys beside it.
+pub const MAX_HEALTH_BYTES: usize = MAX_TELEMETRY_BATCH_BYTES / 2;
 
 /// The hook for the sign's own health (brightness, light level, display state): whatever it
 /// adds rides along with every reading, through [`merge_health`].
@@ -21,21 +24,31 @@ pub trait Health {
 }
 
 /// Adds a hook's keys to a reading: never over a key the daemon set, never past the per-key
-/// caps (the backend would refuse the whole report), at most [`MAX_HEALTH_KEYS`].
-pub fn merge_health(reading: &mut BTreeMap<String, String>, health: BTreeMap<String, String>) {
+/// caps (the backend would refuse the whole report), at most [`MAX_HEALTH_KEYS`] and
+/// [`MAX_HEALTH_BYTES`]. Returns whether any of the hook's keys was left out.
+pub fn merge_health(
+  reading: &mut BTreeMap<String, String>,
+  health: BTreeMap<String, String>,
+) -> bool {
   let mut added = 0;
+  let mut bytes = 0;
+  let mut cut = false;
   for (key, value) in health {
-    if added == MAX_HEALTH_KEYS {
-      break;
-    }
+    let size = key.len() + value.len();
     let fits = !key.is_empty()
       && key.len() <= MAX_TELEMETRY_KEY_BYTES
-      && value.len() <= MAX_TELEMETRY_VALUE_BYTES;
-    if fits && !reading.contains_key(&key) {
-      reading.insert(key, value);
+      && value.len() <= MAX_TELEMETRY_VALUE_BYTES
+      && added < MAX_HEALTH_KEYS
+      && bytes + size <= MAX_HEALTH_BYTES;
+    if !fits {
+      cut = true;
+    } else if let std::collections::btree_map::Entry::Vacant(slot) = reading.entry(key) {
+      slot.insert(value);
       added += 1;
+      bytes += size;
     }
   }
+  cut
 }
 
 /// No sign health.
@@ -107,7 +120,7 @@ impl Telemetry {
 
   /// The batch body for everything pending, or `None` when nothing is. Readings past the
   /// server's backdate limit, or that would push the batch over its byte or key caps, are
-  /// dropped oldest first: the newest readings matter most.
+  /// dropped oldest first: the newest readings matter most. A drop for the caps is logged.
   pub fn body(&mut self, now: Instant) -> Option<Vec<u8>> {
     let max_age = Duration::from_secs(MAX_TELEMETRY_BACKDATE_SECS);
     while self
@@ -137,6 +150,7 @@ impl Telemetry {
         }
       }
       self.pending.pop_front();
+      crate::log::warn("telemetry reading dropped to fit the batch caps");
     }
   }
 
@@ -248,7 +262,7 @@ mod tests {
     assert_eq!(health.len(), 4);
 
     let mut out = reading(&[("uptime_s", "5")]);
-    merge_health(&mut out, health);
+    assert!(merge_health(&mut out, health), "the over-long key is a cut");
     assert_eq!(out["uptime_s"], "5", "the daemon's own key wins");
     assert_eq!(out.len(), 3, "the over-long key is left out");
     let mut none = BTreeMap::new();
@@ -263,8 +277,29 @@ mod tests {
   fn merge_stops_at_the_hook_cap() {
     let mut out = BTreeMap::new();
     let many = (0..100).map(|i| (i.to_string(), "1".to_string())).collect();
-    merge_health(&mut out, many);
+    assert!(merge_health(&mut out, many));
     assert_eq!(out.len(), MAX_HEALTH_KEYS);
+  }
+
+  #[test]
+  fn a_large_hook_still_leaves_a_reading_that_sends() {
+    let start = Instant::now();
+    let mut out = reading(&[("uptime_s", "5")]);
+    let big = "v".repeat(900);
+    let hook = (0..20)
+      .map(|i| (format!("hook{i:02}"), big.clone()))
+      .collect();
+    assert!(
+      merge_health(&mut out, hook),
+      "20 x 900 bytes is past the hook cap"
+    );
+    assert!(out.len() > 1 && out.len() < 21);
+    let mut t = Telemetry::default();
+    t.push(start, out);
+    assert!(t.body(start).is_some(), "the cut reading fits one batch");
+
+    let mut small = reading(&[]);
+    assert!(!merge_health(&mut small, reading(&[("lux", "1200")])));
   }
 
   #[test]

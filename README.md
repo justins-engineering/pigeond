@@ -65,7 +65,8 @@ reported config.
 | `redis` | `ok` or `down`, from a `PING` |
 | anything else | the sign-health hook: `key=value` lines from `health_file` |
 
-The hook is the `Health` trait; it cannot overwrite the daemon's keys. Readings taken while the
+The hook is the `Health` trait; it cannot overwrite the daemon's keys, and adds at most 64 keys
+and 8 KiB to a reading, logging a warning when it is cut. Readings taken while the
 backend is unreachable are kept (up to 64, a day old at most) and arrive later with their ages.
 Each reading is one billable message, batched or not.
 
