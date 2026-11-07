@@ -3,7 +3,9 @@
 //! Failed device authentications are budgeted per source address at the edge (10 a minute), and
 //! many signs at one site share an address. Signs provisioned together also expire together, so
 //! every hold carries random jitter on top of its floor: a lockstep retry from a dozen signs
-//! behind one NAT would spend the shared budget and lock out healthy neighbours.
+//! behind one NAT would spend the shared budget and lock out healthy neighbours. An auth hold
+//! spreads over a whole floor rather than half of one, so a dozen expired signs average under
+//! ten failures a minute from the first hold on.
 
 use std::time::Duration;
 
@@ -46,7 +48,7 @@ impl Backoff {
       Failure::Auth => {
         let hold = doubled(AUTH_FIRST_SECS, self.auth_failures).min(AUTH_MAX_SECS);
         self.auth_failures = self.auth_failures.saturating_add(1);
-        hold
+        return Duration::from_millis(spread(hold, hold, rng));
       }
       Failure::RateLimited(Some(secs)) => secs.clamp(1, RETRY_AFTER_MAX_SECS),
       Failure::RateLimited(None) | Failure::Transient => {
@@ -56,7 +58,7 @@ impl Backoff {
         hold
       }
     };
-    Duration::from_millis(spread(floor, rng))
+    Duration::from_millis(spread(floor, floor / 2, rng))
   }
 }
 
@@ -64,10 +66,11 @@ fn doubled(first: u64, times: u32) -> u64 {
   first.saturating_mul(1u64.checked_shl(times.min(32)).unwrap_or(u64::MAX))
 }
 
-/// `floor` seconds plus up to half again, in milliseconds: never shorter than the floor.
-fn spread(floor_secs: u64, rng: &mut Rng) -> u64 {
+/// `floor` seconds plus up to `extra` more at random, in milliseconds: never shorter than the
+/// floor.
+fn spread(floor_secs: u64, extra_secs: u64, rng: &mut Rng) -> u64 {
   let floor_ms = floor_secs.saturating_mul(1000);
-  floor_ms.saturating_add(rng.below(floor_ms / 2 + 1))
+  floor_ms.saturating_add(rng.below(extra_secs.saturating_mul(1000) + 1))
 }
 
 /// A small xorshift generator for jitter. Not for anything secret.
@@ -130,13 +133,13 @@ mod tests {
     for floor in floors {
       let hold = secs(b.on_failure(Failure::Auth, 60, &mut rng));
       assert!(
-        hold >= floor && hold <= floor * 1.5,
-        "{hold} outside {floor}..1.5x"
+        hold >= floor && hold <= floor * 2.0,
+        "{hold} outside {floor}..2x"
       );
     }
     b.on_success();
     let hold = secs(b.on_failure(Failure::Auth, 60, &mut rng));
-    assert!((60.0..=90.0).contains(&hold));
+    assert!((60.0..=120.0).contains(&hold));
   }
 
   #[test]
@@ -182,6 +185,6 @@ mod tests {
       "twelve signs landed on {} distinct holds",
       holds.len()
     );
-    assert!(holds.iter().all(|&ms| (60_000..=90_000).contains(&ms)));
+    assert!(holds.iter().all(|&ms| (60_000..=120_000).contains(&ms)));
   }
 }

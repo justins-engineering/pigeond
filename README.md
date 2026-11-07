@@ -83,10 +83,11 @@ Each reading is one billable message, batched or not.
   (`dns`, `connect`, `timeout`, `tls`, `5xx`, ...), so a clock before NTP or a root missing from
   the bundle reads differently from a failing backend.
 
-Every hold adds up to half again at random. The failed-auth limit is 10 a minute per source
-address, and signs behind one NAT that were provisioned together also expire together: without
-the jitter they would retry in step and lock the site out. No failure clears config, state or
-token.
+Every hold adds up to half again at random, an auth hold up to a whole floor again, and the first
+round after start waits a random part of one interval. The failed-auth limit is 10 a minute per
+source address, and signs behind one NAT that were provisioned together also expire together:
+without the jitter they would retry in step and lock the site out. No failure clears config,
+state or token.
 
 Tokens expire a year after they are minted, and there is no device route to rotate one yet, so
 a token file has to be replaced before then.

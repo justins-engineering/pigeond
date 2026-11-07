@@ -251,8 +251,8 @@ fn a_401_holds_a_minute_doubling_and_a_new_token_file_recovers() {
   let mut agent = agent(&dir, &dovecote, Box::new(NoopApply), "boot-1");
   let first = agent.tick(Instant::now());
   let second = agent.tick(Instant::now());
-  assert!(first >= Duration::from_secs(60) && first <= Duration::from_secs(90));
-  assert!(second >= Duration::from_secs(120) && second <= Duration::from_secs(180));
+  assert!(first >= Duration::from_secs(60) && first <= Duration::from_secs(120));
+  assert!(second >= Duration::from_secs(120) && second <= Duration::from_secs(240));
   assert_eq!(
     dovecote.pigeon.lock().unwrap().requests.len(),
     2,

@@ -1,7 +1,7 @@
 //! `pigeond [--config PATH] [--dev] [--once]`: run the PidgeIoT device client.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pigeond::agent::Agent;
 use pigeond::apply::{Apply, NoopApply, RedisApply};
@@ -66,6 +66,15 @@ fn main() {
     token_path,
     Rng::from_os(),
   );
+  // Signs at one site boot together after a power cut. A random start inside one interval keeps
+  // them out of step, which matters most when their tokens expired together.
+  if !once {
+    let interval_ms = agent.interval_secs().saturating_mul(1000);
+    let start = Duration::from_millis(Rng::from_os().below(interval_ms));
+    let secs = start.as_secs().to_string();
+    log::info(&log::line(&["first round in ", &secs, " s"]));
+    std::thread::sleep(start);
+  }
   loop {
     let wait = agent.tick(Instant::now());
     if once {
