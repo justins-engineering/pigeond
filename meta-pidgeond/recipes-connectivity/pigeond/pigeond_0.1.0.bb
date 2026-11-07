@@ -23,6 +23,8 @@ python () {
 
 SRC_URI = "${PIGEOND_RELEASE_URI}/pigeond-${PV}-${PIGEOND_TRIPLE}.tar.gz;name=bin \
            file://pigeond.service \
+           file://pigeond-token.path \
+           file://pigeond-token.service \
            file://pigeond.toml \
            "
 SRC_URI[bin.sha256sum] = "${PIGEOND_SHA256}"
@@ -37,7 +39,7 @@ USERADD_PACKAGES = "${PN}"
 USERADD_PARAM:${PN} = "--system --home-dir /var/lib/pigeond --no-create-home \
                        --shell /sbin/nologin --user-group pigeond"
 
-SYSTEMD_SERVICE:${PN} = "pigeond.service"
+SYSTEMD_SERVICE:${PN} = "pigeond.service pigeond-token.path"
 
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"
@@ -46,7 +48,9 @@ do_install() {
     install -d ${D}${bindir}
     install -m 0755 ${S}/pigeond ${D}${bindir}/pigeond
     install -d ${D}${systemd_system_unitdir}
-    install -m 0644 ${UNPACKDIR}/pigeond.service ${D}${systemd_system_unitdir}/pigeond.service
+    for unit in pigeond.service pigeond-token.path pigeond-token.service; do
+        install -m 0644 ${UNPACKDIR}/$unit ${D}${systemd_system_unitdir}/$unit
+    done
     # The token is written here per sign at provisioning, never by the image.
     install -d -m 0750 -o root -g pigeond ${D}${sysconfdir}/pigeond
     install -m 0644 ${UNPACKDIR}/pigeond.toml ${D}${sysconfdir}/pigeond/pigeond.toml

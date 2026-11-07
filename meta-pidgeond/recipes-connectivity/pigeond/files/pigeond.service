@@ -14,7 +14,8 @@ User=pigeond
 Group=pigeond
 # systemd 247 and later copies the root-owned token to a directory only this service can read;
 # older systemd ignores the line and the daemon reads token_file, which must then be readable by
-# the pigeond group (0640 root:pigeond).
+# the pigeond group (0640 root:pigeond). The copy is made once, so pigeond-token.path restarts
+# this unit when the token file is replaced.
 LoadCredential=token:/etc/pigeond/token
 # Add the group that owns the Redis socket when it is not world-writable.
 #SupplementaryGroups=redis

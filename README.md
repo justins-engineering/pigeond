@@ -69,8 +69,9 @@ Each reading is one billable message, batched or not.
 
 ### Failures
 
-- `401`: hold 60 s, doubling to 15 min, and re-read the token file, so a refreshed token installs
-  by replacing the file.
+- `401`: hold 60 s, doubling to 15 min, and re-read the token file. A refreshed token installs by
+  replacing `/etc/pigeond/token`: `pigeond-token.path` restarts the daemon when the file changes,
+  because the `LoadCredential=` copy it reads is made only at service start.
 - `429`: hold for `Retry-After`.
 - A network error or `5xx`: 5 s, doubling up to the poll interval.
 
@@ -90,7 +91,7 @@ pigeond --config dev.toml --dev --once   # http:// endpoint, one round, exit 0 i
 ```
 
 The configuration template with every key is
-`meta-pidgeond/recipes-connectivity/pigeond/files/pigeond.toml`, and the systemd unit sits
+`meta-pidgeond/recipes-connectivity/pigeond/files/pigeond.toml`, and the systemd units sit
 beside it. The token is its own file, one line, root-owned and readable by the `pigeond` group;
 it is never logged.
 

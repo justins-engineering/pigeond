@@ -1,0 +1,11 @@
+[Unit]
+Description=Restart the PidgeIoT device client when its token file is replaced
+# LoadCredential= copies the token once, at service start, so a new token file only reaches the
+# daemon through a restart.
+
+[Path]
+PathChanged=/etc/pigeond/token
+Unit=pigeond-token.service
+
+[Install]
+WantedBy=multi-user.target

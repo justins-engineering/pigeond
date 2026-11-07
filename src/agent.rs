@@ -219,7 +219,8 @@ impl Agent {
   }
 
   /// A refreshed token is installed by replacing the token file, so a `401` re-reads it before
-  /// the next attempt.
+  /// the next attempt. Under `LoadCredential=` the copy never changes and the token path unit
+  /// restarts the daemon instead.
   fn reload_token(&mut self) {
     match config::read_token(&self.token_path) {
       Ok(token) if !self.client.has_token(&token) => {

@@ -28,6 +28,8 @@ PIGEOND_SHA256 = "<the .sha256 the build script wrote for this machine's tarball
 |---|---|---|
 | `/usr/bin/pigeond` | 0755 | the binary |
 | `${systemd_system_unitdir}/pigeond.service` | 0644 | enabled; starts once a token exists |
+| `${systemd_system_unitdir}/pigeond-token.path` | 0644 | enabled; restarts the daemon on a new token |
+| `${systemd_system_unitdir}/pigeond-token.service` | 0644 | what the path unit runs |
 | `/etc/pigeond/` | 0750 root:pigeond | |
 | `/etc/pigeond/pigeond.toml` | 0644 | template, a conffile |
 
@@ -37,12 +39,15 @@ and the system user and group `pigeond` (the `useradd` class). The state file li
 ## Provisioning a sign
 
 The image never holds a token. Per sign, write the pigeon's endpoint into
-`/etc/pigeond/pigeond.toml` and its token into `/etc/pigeond/token`:
+`/etc/pigeond/pigeond.toml`, then its token into `/etc/pigeond/token`:
 
 ```sh
 install -m 0640 -o root -g pigeond token /etc/pigeond/token
-systemctl start pigeond
 ```
+
+Writing the token starts the daemon through `pigeond-token.path`, and replacing it later (a
+refreshed token) restarts it the same way; the unit reads a copy of the token made at service
+start, so nothing short of a restart picks up a new one.
 
 Then add the sign software's own unit to `After=` in the service (a drop-in works), and the
 Redis socket's group to `SupplementaryGroups=` if the socket is not world-writable.

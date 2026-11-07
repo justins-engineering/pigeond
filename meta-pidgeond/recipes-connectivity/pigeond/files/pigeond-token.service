@@ -1,0 +1,7 @@
+[Unit]
+Description=Restart the PidgeIoT device client with its new token
+
+[Service]
+Type=oneshot
+# restart, not try-restart: a sign provisioned after boot has a daemon that never started.
+ExecStart=/bin/systemctl restart pigeond.service
