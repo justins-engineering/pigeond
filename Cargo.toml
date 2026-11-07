@@ -1,6 +1,7 @@
 [package]
 name = "pigeond"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2021"
 # Kept low so older Yocto Rust toolchains (meta-rust, meta-rust-bin) can build from source; the
 # MSRV-aware resolver below keeps the lockfile inside it.

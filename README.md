@@ -9,14 +9,12 @@ The name is provisional.
 
 ## Licence
 
-None yet. The licence is an open decision (the plan recommends its own repository under
-Apache-2.0, after counsel), so the repository carries no LICENSE file and the Yocto recipe says
-`CLOSED`.
+AGPL-3.0-only, the same licence as PidgeIoT and its `capsules` crate (the owner's ruling,
+2026-11-07). The text is in `LICENSE`.
 
-That decision is also why the wire shapes in `src/wire.rs` are copied rather than imported:
-PidgeIoT's `capsules` crate is AGPL-3.0-only, and its lockfile needs Rust 1.89, which older Yocto
-toolchains do not carry. Copying a dozen fields keeps this client's licence its own and its
-lockfile at Rust 1.85. The paired definitions are `capsules::PigeonShadow`,
+The wire shapes in `src/wire.rs` are copied rather than imported from `capsules` because its
+lockfile needs Rust 1.89, which older Yocto toolchains do not carry; copying a dozen fields keeps
+this lockfile at Rust 1.85. The paired definitions are `capsules::PigeonShadow`,
 `PigeonShadowReportRequest`, `TelemetryBatch` and the `MAX_*` caps; change both sides together.
 
 ## What it does

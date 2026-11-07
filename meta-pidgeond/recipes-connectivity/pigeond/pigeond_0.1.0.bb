@@ -3,8 +3,8 @@ DESCRIPTION = "pigeond follows a PidgeIoT pigeon's shadow over HTTPS, writes the
 configuration into Redis, and reports telemetry and logs. Installed as a prebuilt static binary, \
 so the build needs no Rust toolchain and works with any libc."
 HOMEPAGE = "https://pidgeiot.com"
-# The client's licence is not chosen yet. When it is, its name and LIC_FILES_CHKSUM go here.
-LICENSE = "CLOSED"
+LICENSE = "AGPL-3.0-only"
+LIC_FILES_CHKSUM = "file://${WORKDIR}/LICENSE;md5=eb1e647870add0502f8f010b19de32af"
 
 # Release tarballs from scripts/build-static.sh. By default the recipe takes them from
 # files/dist/ beside it; to fetch from a release host instead, set PIGEOND_RELEASE_URI and the
@@ -25,6 +25,7 @@ python () {
 }
 
 SRC_URI = "${PIGEOND_RELEASE_URI}/pigeond-${PV}-${PIGEOND_TRIPLE}.tar.gz;name=bin \
+           file://LICENSE \
            file://pigeond.service \
            file://pigeond-token.path \
            file://pigeond-token.service \
