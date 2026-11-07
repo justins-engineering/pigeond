@@ -1,0 +1,28 @@
+# pigeond configuration. Every value here is plain: the token lives in its own file.
+
+# The pigeon's device URL, exactly as the dashboard shows it for this sign.
+endpoint = "https://api.pidgeiot.com/device/pigeons/<pigeon_id>"
+
+# Optional: when set, must equal the endpoint's last path segment.
+#pigeon_id = "<pigeon_id>"
+
+# The bearer token, one line. Root-owned, readable by the pigeond group only:
+#   install -m 0640 -o root -g pigeond token /etc/pigeond/token
+# Under systemd 247 and later the unit passes it as a credential instead.
+#token_file = "/etc/pigeond/token"
+
+# Poll and telemetry cadence until the shadow's config sets telemetry_interval.
+#default_interval_secs = 60
+
+# "redis" writes the five ipd_* tables into Redis; "noop" accepts every config and writes nothing.
+#apply = "redis"
+#redis = "unix:/run/redis/redis.sock"
+#redis = "tcp:127.0.0.1:6379"
+
+# PUBLISHed to, with the written table names, after every Redis apply.
+#redis_notify_channel = "pigeond"
+
+# key=value lines the sign software keeps current; sent with every telemetry reading.
+#health_file = "/run/sign/health"
+
+#state_file = "/var/lib/pigeond/state.json"

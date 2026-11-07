@@ -1,0 +1,48 @@
+[Unit]
+Description=PidgeIoT device client
+Documentation=https://pidgeiot.com/api-reference/
+# An unprovisioned sign does not start the daemon at all, rather than restarting it forever.
+ConditionPathExists=/etc/pigeond/token
+Wants=network-online.target
+# Name the sign software's own unit here too, so a Redis re-apply after boot lands after it has
+# loaded its XML into Redis rather than before.
+After=network-online.target redis.service
+
+[Service]
+ExecStart=/usr/bin/pigeond --config /etc/pigeond/pigeond.toml
+User=pigeond
+Group=pigeond
+# systemd 247 and later copies the root-owned token to a directory only this service can read;
+# older systemd ignores the line and the daemon reads token_file, which must then be readable by
+# the pigeond group (0640 root:pigeond).
+LoadCredential=token:/etc/pigeond/token
+# Add the group that owns the Redis socket when it is not world-writable.
+#SupplementaryGroups=redis
+StateDirectory=pigeond
+StateDirectoryMode=0700
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+UMask=0077
+CapabilityBoundingSet=
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
