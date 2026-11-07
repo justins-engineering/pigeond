@@ -3,7 +3,8 @@
 A Yocto layer that installs `pigeond`, the PidgeIoT device client, as a prebuilt static musl
 binary. The image build needs no Rust toolchain and no network beyond fetching one tarball, and
 the binary does not care which libc the image carries. Prebuilt for x86-64 and ARMv7-A (VFPv3,
-hard float); the recipe skips itself on any other machine.
+hard float), which also covers the `armv7ve` tunes (Cortex-A7, A15); the recipe skips itself on
+any other machine.
 
 Not yet built under BitBake: the recipe is a skeleton until the target's Yocto release is known.
 

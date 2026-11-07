@@ -15,10 +15,13 @@ PIGEOND_SHA256 ?= ""
 PIGEOND_TRIPLE = "unsupported"
 PIGEOND_TRIPLE:x86-64 = "x86_64-unknown-linux-musl"
 PIGEOND_TRIPLE:armv7a = "armv7-unknown-linux-musleabihf"
+# Cortex-A7 and A15 tunes set armv7ve instead of armv7a. They run ARMv7-A code and always carry
+# VFPv4, and a static binary does not care about the image's float ABI.
+PIGEOND_TRIPLE:armv7ve = "armv7-unknown-linux-musleabihf"
 
 python () {
     if d.getVar('PIGEOND_TRIPLE') == 'unsupported':
-        raise bb.parse.SkipRecipe("pigeond ships prebuilt for x86-64 and ARMv7-A only")
+        raise bb.parse.SkipRecipe("pigeond ships prebuilt for x86-64 and ARMv7-A/VE only")
 }
 
 SRC_URI = "${PIGEOND_RELEASE_URI}/pigeond-${PV}-${PIGEOND_TRIPLE}.tar.gz;name=bin \
