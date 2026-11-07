@@ -5,7 +5,6 @@ over HTTPS, writes a new target config into the sign's Redis, reports the applie
 and sends telemetry and its own warnings. It speaks the same device contract as the Zephyr
 `pigeon` library; the PidgeIoT repository's `docs/api.md` (Device API) is the authority.
 
-The name is provisional.
 
 ## Licence
 
