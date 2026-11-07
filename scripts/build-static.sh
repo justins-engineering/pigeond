@@ -15,6 +15,13 @@ dist=dist
 command -v clang >/dev/null || { echo "clang is required to compile ring's C code" >&2; exit 1; }
 mkdir -p "$dist"
 
+# Panic locations carry source paths. Without the remap the binary names the build host's home
+# directory, and a build on another machine differs from this one.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+sysroot=$(rustc --print sysroot)
+remap="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rust"
+remap="$remap --remap-path-prefix=$PWD=/pigeond"
+
 for target in $targets; do
   if ! rustup target list --installed | grep -qx "$target"; then
     rustup target add "$target"
@@ -26,7 +33,8 @@ for target in $targets; do
     *) linker_env="CARGO_TARGET_${env_target}_LINKER=rust-lld" ;;
   esac
   # shellcheck disable=SC2086 # linker_env is empty or one assignment
-  env "$cc_var=clang" $linker_env cargo build --release --locked --target "$target"
+  env "$cc_var=clang" RUSTFLAGS="${RUSTFLAGS:-} $remap" $linker_env \
+    cargo build --release --locked --target "$target"
 
   name="pigeond-$version-$target"
   stage="$dist/$name"
