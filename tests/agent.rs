@@ -233,11 +233,7 @@ fn a_401_holds_a_minute_doubling_and_a_new_token_file_recovers() {
   );
 
   std::fs::write(dir.join("token"), "a-refreshed-token\n").unwrap();
-  agent.tick(Instant::now());
-  assert!(
-    !agent.last_ok,
-    "the tick that sees the 401 re-reads the file"
-  );
+  // The token replaced during the hold is used by the very next attempt.
   let wait = agent.tick(Instant::now());
   assert!(agent.last_ok);
   assert_eq!(wait, Duration::from_secs(20));

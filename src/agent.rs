@@ -83,6 +83,8 @@ pub struct Agent {
   boot_id: String,
   token_path: PathBuf,
   backoff: Backoff,
+  /// The last request was refused with a `401`.
+  auth_refused: bool,
   rng: Rng,
   pub apply_status: ApplyStatus,
   health: Box<dyn Health>,
@@ -116,6 +118,7 @@ impl Agent {
       boot_id,
       token_path,
       backoff: Backoff::default(),
+      auth_refused: false,
       rng,
       apply_status: ApplyStatus::None,
       health,
@@ -146,6 +149,11 @@ impl Agent {
 
   /// Runs one round and returns how long to sleep before the next.
   pub fn tick(&mut self, now: Instant) -> Duration {
+    // Re-read the token file before the retry, not only after the refusal, so a token replaced
+    // during the hold is used by the very next request instead of costing another 401.
+    if self.auth_refused {
+      self.reload_token();
+    }
     let synced = self.sync_shadow();
     // A reading is taken on time whether or not the backend answered, so an outage delays
     // readings rather than leaving a gap.
@@ -160,6 +168,7 @@ impl Agent {
     {
       Ok(()) => {
         self.backoff.on_success();
+        self.auth_refused = false;
         self.last_ok = true;
         Duration::from_secs(self.interval_secs())
       }
@@ -171,6 +180,7 @@ impl Agent {
   }
 
   fn hold(&mut self, error: CallError) -> Duration {
+    self.auth_refused = error == CallError::Retry(Failure::Auth);
     let failure = error.failure();
     let hold = self
       .backoff
@@ -183,7 +193,6 @@ impl Agent {
           &secs,
           " s",
         ]));
-        self.reload_token();
       }
       CallError::Retry(Failure::RateLimited(_)) => {
         log::warn(&log::line(&["rate limited (429), holding ", &secs, " s"]));
@@ -209,7 +218,8 @@ impl Agent {
     hold
   }
 
-  /// A refreshed token is installed by replacing the token file, so a `401` re-reads it.
+  /// A refreshed token is installed by replacing the token file, so a `401` re-reads it before
+  /// the next attempt.
   fn reload_token(&mut self) {
     match config::read_token(&self.token_path) {
       Ok(token) if !self.client.has_token(&token) => {
