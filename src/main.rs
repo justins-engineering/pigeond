@@ -12,7 +12,7 @@ use pigeond::{log, state};
 
 const USAGE: &str = "usage: pigeond [--config PATH] [--dev] [--once]\n\
   --config PATH  configuration file (default /etc/pigeond/pigeond.toml)\n\
-  --dev          allow an http:// endpoint, for the local dev stack only\n\
+  --dev          allow an http:// endpoint, for the local dev stack (debug builds only)\n\
   --once         run one round and exit 0 if it reached the backend\n";
 
 fn main() {
@@ -26,7 +26,9 @@ fn main() {
         Some(p) => config_path = PathBuf::from(p),
         None => exit_usage(),
       },
-      "--dev" => dev = true,
+      // A release binary on a sign must never send its token in cleartext.
+      "--dev" if cfg!(debug_assertions) => dev = true,
+      "--dev" => fail("--dev is refused by a release build"),
       "--once" => once = true,
       "--version" => {
         println!("{}", pigeond::client::USER_AGENT);

@@ -95,8 +95,11 @@ a token file has to be replaced before then.
 
 ```sh
 pigeond --config /etc/pigeond/pigeond.toml
-pigeond --config dev.toml --dev --once   # http:// endpoint, one round, exit 0 if it got through
+cargo run -- --config dev.toml --dev --once  # http:// endpoint, one round, exit 0 if it got through
 ```
+
+`--dev` exists only in debug builds; a release binary refuses it, so no shipped binary can send
+its token over plain http.
 
 The configuration template with every key is
 `meta-pidgeond/recipes-connectivity/pigeond/files/pigeond.toml`, and the systemd units sit
