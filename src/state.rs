@@ -21,6 +21,9 @@ pub struct State {
   pub applied_version: Option<i32>,
   /// Digest of the whole `target_config` text of `applied_version`.
   pub applied_digest: String,
+  /// That text itself, so a sign that reboots while the backend is out of reach can be given
+  /// its config back before the first poll. Empty when nothing was applied.
+  pub applied_config: String,
   /// Digest of each table as last written, so an apply rewrites only the tables that changed.
   pub table_digests: BTreeMap<String, String>,
   /// `telemetry_interval` of the applied config, when it had one.
@@ -116,6 +119,7 @@ mod tests {
       boot_id: "b".to_string(),
       applied_version: Some(4),
       applied_digest: digest(b"{}"),
+      applied_config: "{}".to_string(),
       table_digests: BTreeMap::from([("ipd_layout".to_string(), digest(b"[]"))]),
       interval_secs: Some(30),
       attempt_version: None,

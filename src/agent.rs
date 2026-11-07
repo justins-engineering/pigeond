@@ -99,6 +99,9 @@ pub struct Agent {
   telemetry: Telemetry,
   /// Whether the last tick reached the backend and did everything it set out to.
   pub last_ok: bool,
+  /// Whether a shadow has been read since start. Until then a reboot is answered from the state
+  /// file's copy of the applied config; after it the shadow decides.
+  polled: bool,
 }
 
 impl Agent {
@@ -134,6 +137,7 @@ impl Agent {
       health,
       telemetry: Telemetry::default(),
       last_ok: false,
+      polled: false,
     }
   }
 
@@ -163,6 +167,9 @@ impl Agent {
     // during the hold is used by the very next request instead of costing another 401.
     if self.auth_refused {
       self.reload_token();
+    }
+    if !self.polled {
+      self.restore_after_boot();
     }
     let synced = self.sync_shadow();
     // A reading is taken on time whether or not the backend answered, so an outage delays
@@ -322,8 +329,39 @@ impl Agent {
     }
   }
 
+  /// After a reboot, writes the last applied config back from the state file, so a sign whose
+  /// backend is out of reach does not stay on the config it loads at boot. A failure is left
+  /// for the next round; `apply_status` reports it, and the poll logs it once it gets through.
+  fn restore_after_boot(&mut self) {
+    let rebooted = self.state.boot_id != self.boot_id;
+    if !rebooted || self.state.applied_config.is_empty() || !self.apply.reapply_after_boot() {
+      return;
+    }
+    let Ok(plan) = plan(&self.state.applied_config) else {
+      self.state.applied_config.clear();
+      return;
+    };
+    let tables: Vec<&Table> = plan.tables.iter().collect();
+    if let Err(e) = self.apply.apply(&tables) {
+      self.apply_status = ApplyStatus::Error(e.0);
+      return;
+    }
+    self.state.table_digests.clear();
+    for table in &plan.tables {
+      self
+        .state
+        .table_digests
+        .insert(table.key.to_string(), table.digest.clone());
+    }
+    self.state.boot_id.clone_from(&self.boot_id);
+    self.save_state();
+    self.apply_status = ApplyStatus::Ok;
+    log::info("rewrote the applied config after a reboot");
+  }
+
   fn sync_shadow(&mut self) -> Result<(), CallError> {
     let body = self.client.get("/shadow")?;
+    self.polled = true;
     let Ok(shadow) = serde_json::from_slice::<Shadow>(&body) else {
       log::warn("shadow response did not parse");
       return Err(CallError::Retry(Failure::Transient));
@@ -382,6 +420,7 @@ impl Agent {
     self.state.boot_id.clone_from(&self.boot_id);
     self.state.applied_version = Some(version);
     self.state.applied_digest = digest(shadow.target_config.as_bytes());
+    self.state.applied_config.clone_from(&shadow.target_config);
     self.state.interval_secs = plan.interval_secs;
     self.state.attempt_version = None;
     self.state.attempts = 0;

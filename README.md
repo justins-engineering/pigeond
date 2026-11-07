@@ -28,7 +28,9 @@ under 5 s):
 2. Apply when `target_version` differs from `current_version`, in either direction. A version
    already applied under this boot is only reported. After a reboot the Redis tables are written
    again even when in sync, because the sign reloads its XML into Redis at boot; the kernel boot
-   id tells a reboot from a daemon restart.
+   id tells a reboot from a daemon restart. Until the first poll gets through, that rewrite comes
+   from the copy of the applied config in the state file, so a sign that reboots during an
+   outage gets its config back without waiting for the backend.
 3. On a clean apply, `POST <endpoint>/shadow` with the config as applied and the version.
 4. Take a telemetry reading and send everything pending as one batch with `age_secs`.
 5. Upload new warnings and errors as one log chunk, if there are any. A line that repeats the one

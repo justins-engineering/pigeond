@@ -129,6 +129,42 @@ fn a_reboot_rewrites_every_table_without_a_report() {
 }
 
 #[test]
+fn a_reboot_with_the_backend_out_of_reach_restores_the_applied_config() {
+  let dir = scratch("reboot-offline");
+  let dovecote = MockDovecote::start(TOKEN);
+  let redis = MockRedis::tcp();
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .put_target(r#"{"ipd_layout":{"rows":2},"ipd_thresholds":{}}"#);
+  agent(&dir, &dovecote, redis_apply(&redis), "boot-1").tick(Instant::now());
+  redis.clear();
+  redis.log.lock().unwrap().store.clear();
+
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("GET", "/shadow", 503, None);
+  let mut rebooted = agent(&dir, &dovecote, redis_apply(&redis), "boot-2");
+  rebooted.tick(Instant::now());
+  assert!(!rebooted.last_ok);
+  assert_eq!(redis.names(), ["MULTI", "SET", "SET", "EXEC"]);
+  assert_eq!(
+    redis.log.lock().unwrap().store["ipd_layout"],
+    r#"{"rows":2}"#
+  );
+  assert_eq!(rebooted.apply_status, ApplyStatus::Ok);
+  redis.clear();
+
+  // Back in reach and in sync: nothing more to write.
+  rebooted.tick(Instant::now());
+  assert!(rebooted.last_ok);
+  assert!(redis.names().is_empty());
+}
+
+#[test]
 fn a_bad_config_is_never_reported_and_stops_after_the_budget() {
   let dir = scratch("bad-config");
   let dovecote = MockDovecote::start(TOKEN);
