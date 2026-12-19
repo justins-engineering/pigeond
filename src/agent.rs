@@ -12,10 +12,12 @@ use crate::config::{self, Config};
 use crate::log;
 use crate::state::{digest, State};
 use crate::telemetry::{merge_health, uptime_secs, FileHealth, Health, NoHealth, Telemetry};
+use crate::update::{self, Target, Updater};
 use crate::wire::{Shadow, ShadowReport};
 
-/// Failed applies of one `target_version` before the daemon stops trying it. A new version
-/// reopens the budget, the same rule the Zephyr library's FOTA attempt budget follows.
+/// Failed applies of one `target_version` before the daemon stops trying it, and failed
+/// downloads of one firmware target. A new version reopens the budget, the same rule the Zephyr
+/// library's FOTA attempt budget follows.
 pub const APPLY_BUDGET: u32 = 3;
 
 /// What the last apply did, for telemetry.
@@ -47,15 +49,42 @@ pub enum Action {
   Blocked,
 }
 
+/// The version a report claims. The target's own once the firmware it names runs, or when it
+/// names none; until then the backend's copy, which stays below the target, or 0 when that copy
+/// already claims the target (an older client echoed it, or a slot reported and then fell
+/// back). So the dashboard reads "Behind" for as long as the old firmware runs.
+pub fn report_version(shadow: &Shadow, firmware_done: bool) -> i32 {
+  if firmware_done {
+    return shadow.target_version;
+  }
+  if shadow.current_version < shadow.target_version {
+    return shadow.current_version;
+  }
+  shadow.target_version.saturating_sub(1).min(0)
+}
+
 /// The apply rule. The shadow decides: a `target_version` that differs from `current_version`
 /// in either direction (a reset backend counts down) is applied. The state file only saves
 /// work: a version already applied under this boot is just reported. After a reboot a target
 /// whose sign reloads its own config at boot is written again even when in sync.
-pub fn decide(shadow: &Shadow, state: &State, boot_id: &str, reapply_after_boot: bool) -> Action {
+///
+/// `firmware_done` says whether the firmware the target names runs (true when it names none).
+/// Until it does, the version reported is held below the target ([`report_version`]), so in
+/// sync means the backend holds that version and this target's tables are applied.
+pub fn decide(
+  shadow: &Shadow,
+  state: &State,
+  boot_id: &str,
+  reapply_after_boot: bool,
+  firmware_done: bool,
+) -> Action {
   let new_boot = state.boot_id != boot_id;
   let version = shadow.target_version;
   let spent = state.attempt_version == Some(version) && state.attempts >= APPLY_BUDGET;
-  if shadow.target_version == shadow.current_version {
+  let applied = state.applied_version == Some(version)
+    && state.applied_digest == digest(shadow.target_config.as_bytes());
+  let claim = report_version(shadow, firmware_done);
+  if shadow.current_version == claim && (claim == version || applied) {
     return match (new_boot && reapply_after_boot, spent) {
       (false, _) => Action::Nothing,
       (true, true) => Action::Blocked,
@@ -65,8 +94,6 @@ pub fn decide(shadow: &Shadow, state: &State, boot_id: &str, reapply_after_boot:
       },
     };
   }
-  let applied = state.applied_version == Some(version)
-    && state.applied_digest == digest(shadow.target_config.as_bytes());
   if applied && !new_boot {
     return Action::ReportOnly;
   }
@@ -102,6 +129,10 @@ pub struct Agent {
   /// Whether a shadow has been read since start. Until then a reboot is answered from the state
   /// file's copy of the applied config; after it the shadow decides.
   polled: bool,
+  /// The firmware update step, when `update_dir` is configured.
+  update: Option<Updater>,
+  /// The `target_version` whose firmware was last logged as not acted on, so it is said once.
+  warned_firmware: Option<i32>,
 }
 
 impl Agent {
@@ -123,6 +154,13 @@ impl Agent {
       Some(path) => Box::new(FileHealth { path: path.clone() }),
       None => Box::new(NoHealth),
     };
+    let update = config.update_dir.as_ref().map(|dir| {
+      Updater::new(
+        dir.clone(),
+        &config.cmdline_file,
+        config.checked_in_file.clone(),
+      )
+    });
     Agent {
       config,
       client,
@@ -138,6 +176,8 @@ impl Agent {
       telemetry: Telemetry::default(),
       last_ok: false,
       polled: false,
+      update,
+      warned_firmware: None,
     }
   }
 
@@ -170,6 +210,11 @@ impl Agent {
     }
     if !self.polled {
       self.restore_after_boot();
+    }
+    if let Some(update) = self.update.as_mut() {
+      if update.settle(&mut self.state, &self.boot_id) {
+        self.save_state();
+      }
     }
     let synced = self.sync_shadow();
     // A reading is taken on time whether or not the backend answered, so an outage delays
@@ -276,6 +321,19 @@ impl Agent {
         put("apply_error", code.clone());
       }
     }
+    if let Some(update) = &self.update {
+      let running = update.running(&self.state);
+      let version = running.map_or("unknown", |f| f.version.as_str());
+      put("fw_version", version.to_string());
+      if let Some(slot) = update.slot() {
+        put("fw_slot", slot.to_string());
+      }
+      let (state, error) = update.status();
+      put("update_state", state.as_str().to_string());
+      if let Some(error) = error {
+        put("update_error", error.to_string());
+      }
+    }
     if let Some((key, value)) = self.apply.health() {
       put(key, value.to_string());
     }
@@ -366,37 +424,133 @@ impl Agent {
       log::warn("shadow response did not parse");
       return Err(CallError::Retry(Failure::Transient));
     };
+    let target = update::target(&shadow.target_config);
+    let done = self.firmware_done(&target);
     let reapply = self.apply.reapply_after_boot();
-    match decide(&shadow, &self.state, &self.boot_id, reapply) {
+    let reported = match decide(&shadow, &self.state, &self.boot_id, reapply, done) {
       Action::Nothing => {
         if self.state.boot_id != self.boot_id {
           self.state.boot_id.clone_from(&self.boot_id);
           self.save_state();
         }
-        Ok(())
+        false
       }
       Action::Blocked => {
         self.apply_status = ApplyStatus::Error("budget_spent".to_string());
-        Ok(())
+        false
       }
       Action::ReportOnly => match plan(&shadow.target_config) {
-        Ok(p) => self.report(&p.applied, shadow.target_version),
+        Ok(p) => {
+          self.report(&p.applied, report_version(&shadow, done))?;
+          true
+        }
         Err(e) => {
           self.fail_attempt(shadow.target_version, e);
-          Ok(())
+          false
         }
       },
-      Action::Apply { full, report } => self.apply_target(&shadow, full, report),
-    }
+      Action::Apply { full, report } => self.apply_target(&shadow, full, report, done)?,
+    };
+    self.check_in(&shadow, done, reported)?;
+    self.step_firmware(&shadow, target, done)
   }
 
-  fn apply_target(&mut self, shadow: &Shadow, full: bool, report: bool) -> Result<(), CallError> {
+  /// Whether the running slot runs the firmware the target names, or it names none.
+  fn firmware_done(&self, target: &Target) -> bool {
+    let Target::Firmware(want) = target else {
+      return *target == Target::None;
+    };
+    let Some(update) = &self.update else {
+      return false;
+    };
+    update
+      .running(&self.state)
+      .is_some_and(|f| f.sha256 == want.sha256)
+  }
+
+  /// Under a new slot, once a poll and a report have both got through, tells the gate unit the
+  /// slot is good. A round with nothing else to report sends the report the check-in needs.
+  fn check_in(&mut self, shadow: &Shadow, done: bool, reported: bool) -> Result<(), CallError> {
+    if !self.update.as_ref().is_some_and(Updater::checkin_due) {
+      return Ok(());
+    }
+    if !reported {
+      let applied = self.state.applied_version == Some(shadow.target_version)
+        && self.state.applied_digest == digest(shadow.target_config.as_bytes());
+      let (config, done) = if applied {
+        (shadow.target_config.as_str(), done)
+      } else {
+        (self.state.applied_config.as_str(), false)
+      };
+      let config = plan(config).map_or_else(|_| serde_json::json!({}), |p| p.applied);
+      self.report(&config, report_version(shadow, done))?;
+    }
+    if let Some(update) = self.update.as_mut() {
+      if update.check_in(&mut self.state) {
+        self.save_state();
+      }
+    }
+    Ok(())
+  }
+
+  /// Acts on `target_config.firmware`: hands it to the update step, or says once that this
+  /// daemon cannot act on it. Either way the target is not reported as applied until the
+  /// firmware runs.
+  fn step_firmware(
+    &mut self,
+    shadow: &Shadow,
+    target: Target,
+    done: bool,
+  ) -> Result<(), CallError> {
+    let Some(update) = self.update.as_mut() else {
+      if target != Target::None && self.warned_firmware != Some(shadow.target_version) {
+        log::warn("firmware target not acted on: no update_dir configured");
+        self.warned_firmware = Some(shadow.target_version);
+      }
+      return Ok(());
+    };
+    let firmware = match target {
+      Target::Firmware(f) if !done => f,
+      Target::Invalid => {
+        update.invalid();
+        if self.warned_firmware != Some(shadow.target_version) {
+          log::warn("firmware target not acted on: not {version, size, sha256}");
+          self.warned_firmware = Some(shadow.target_version);
+        }
+        return Ok(());
+      }
+      _ => {
+        update.idle(done && target != Target::None);
+        return Ok(());
+      }
+    };
+    let (changed, hold) = update.step(
+      &self.client,
+      &firmware,
+      shadow.target_version,
+      &mut self.state,
+      &self.boot_id,
+    );
+    if changed {
+      self.save_state();
+    }
+    hold
+  }
+
+  /// Writes the target and reports it when asked. Returns whether a report went out.
+  fn apply_target(
+    &mut self,
+    shadow: &Shadow,
+    full: bool,
+    report: bool,
+    done: bool,
+  ) -> Result<bool, CallError> {
     let version = shadow.target_version;
     let plan = match plan(&shadow.target_config) {
       Ok(p) => p,
       Err(e) => {
         self.fail_attempt(version, e);
-        return Ok(());
+        return Ok(false);
       }
     };
     let changed: Vec<&Table> = plan
@@ -406,7 +560,7 @@ impl Agent {
       .collect();
     if let Err(e) = self.apply.apply(&changed) {
       self.fail_attempt(version, e);
-      return Ok(());
+      return Ok(false);
     }
     if full {
       self.state.table_digests.clear();
@@ -435,16 +589,32 @@ impl Agent {
       &n,
       " tables written)",
     ]));
-    if report {
-      self.report(&plan.applied, version)
-    } else {
-      Ok(())
+    if !report {
+      return Ok(false);
     }
+    self.report(&plan.applied, report_version(shadow, done))?;
+    Ok(true)
   }
 
+  /// Posts `applied` as `current_config`, with the running bundle as its `firmware` when that
+  /// is known, and `version` as `current_version`.
   fn report(&mut self, applied: &serde_json::Value, version: i32) -> Result<(), CallError> {
+    let running = self.update.as_ref().and_then(|u| u.running(&self.state));
+    let with_firmware;
+    let config = match (running, applied.as_object()) {
+      (Some(firmware), Some(object)) => {
+        let mut object = object.clone();
+        let Ok(firmware) = serde_json::to_value(firmware) else {
+          return Err(CallError::Retry(Failure::Transient));
+        };
+        object.insert("firmware".to_string(), firmware);
+        with_firmware = serde_json::Value::Object(object);
+        &with_firmware
+      }
+      _ => applied,
+    };
     let body = ShadowReport {
-      current_config: applied,
+      current_config: config,
       current_version: version,
     };
     let Ok(bytes) = serde_json::to_vec(&body) else {
@@ -521,9 +691,9 @@ mod tests {
       full: false,
       report: true,
     };
-    assert_eq!(decide(&shadow(2, 1, "{}"), &fresh, "b", true), up);
+    assert_eq!(decide(&shadow(2, 1, "{}"), &fresh, "b", true, true), up);
     assert_eq!(
-      decide(&shadow(1, 5, "{}"), &fresh, "b", true),
+      decide(&shadow(1, 5, "{}"), &fresh, "b", true, true),
       up,
       "a version going down"
     );
@@ -533,18 +703,18 @@ mod tests {
   fn in_sync_is_nothing_unless_a_reboot_needs_a_rewrite() {
     let state = applied(3, "{}", "b");
     assert_eq!(
-      decide(&shadow(3, 3, "{}"), &state, "b", true),
+      decide(&shadow(3, 3, "{}"), &state, "b", true, true),
       Action::Nothing
     );
     assert_eq!(
-      decide(&shadow(3, 3, "{}"), &state, "rebooted", true),
+      decide(&shadow(3, 3, "{}"), &state, "rebooted", true, true),
       Action::Apply {
         full: true,
         report: false
       }
     );
     assert_eq!(
-      decide(&shadow(3, 3, "{}"), &state, "rebooted", false),
+      decide(&shadow(3, 3, "{}"), &state, "rebooted", false, true),
       Action::Nothing
     );
   }
@@ -553,11 +723,11 @@ mod tests {
   fn an_applied_but_unreported_version_is_only_reported() {
     let state = applied(4, r#"{"a":1}"#, "b");
     assert_eq!(
-      decide(&shadow(4, 3, r#"{"a":1}"#), &state, "b", true),
+      decide(&shadow(4, 3, r#"{"a":1}"#), &state, "b", true, true),
       Action::ReportOnly
     );
     assert_eq!(
-      decide(&shadow(4, 3, r#"{"a":2}"#), &state, "b", true),
+      decide(&shadow(4, 3, r#"{"a":2}"#), &state, "b", true, true),
       Action::Apply {
         full: false,
         report: true
@@ -565,12 +735,47 @@ mod tests {
       "same number, different content: a reset backend"
     );
     assert_eq!(
-      decide(&shadow(4, 3, r#"{"a":1}"#), &state, "rebooted", true),
+      decide(&shadow(4, 3, r#"{"a":1}"#), &state, "rebooted", true, true),
       Action::Apply {
         full: true,
         report: true
       }
     );
+  }
+
+  #[test]
+  fn a_target_whose_firmware_does_not_run_is_held_below_it() {
+    let config = r#"{"firmware":{}}"#;
+    let state = applied(5, config, "b");
+    assert_eq!(
+      decide(&shadow(5, 4, config), &state, "b", true, false),
+      Action::Nothing,
+      "tables applied and the backend holds the version below"
+    );
+    assert_eq!(report_version(&shadow(5, 4, config), false), 4);
+    assert_eq!(
+      decide(&shadow(5, 5, config), &state, "b", true, false),
+      Action::ReportOnly,
+      "the backend claims the target: take the claim back"
+    );
+    assert_eq!(report_version(&shadow(5, 5, config), false), 0);
+    let fresh = State {
+      boot_id: "b".into(),
+      ..State::default()
+    };
+    assert_eq!(
+      decide(&shadow(5, 4, config), &fresh, "b", true, false),
+      Action::Apply {
+        full: false,
+        report: true
+      }
+    );
+    assert_eq!(
+      decide(&shadow(5, 4, config), &state, "b", true, true),
+      Action::ReportOnly,
+      "the firmware runs: report the target"
+    );
+    assert_eq!(report_version(&shadow(5, 4, config), true), 5);
   }
 
   #[test]
@@ -582,11 +787,11 @@ mod tests {
       ..State::default()
     };
     assert_eq!(
-      decide(&shadow(7, 6, "{}"), &state, "b", true),
+      decide(&shadow(7, 6, "{}"), &state, "b", true, true),
       Action::Blocked
     );
     assert_eq!(
-      decide(&shadow(8, 6, "{}"), &state, "b", true),
+      decide(&shadow(8, 6, "{}"), &state, "b", true, true),
       Action::Apply {
         full: false,
         report: true

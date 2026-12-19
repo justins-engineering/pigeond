@@ -1,8 +1,9 @@
 //! `pigeond`: a PidgeIoT pigeon for embedded Linux.
 //!
 //! One small daemon per sign. It polls the pigeon's shadow over HTTPS, applies a new target
-//! config to the sign, reports the applied config back, and sends telemetry and its own logs,
-//! speaking the same device contract as the Zephyr `pigeon` library.
+//! config to the sign, hands a new firmware target to a root installer, reports what runs back,
+//! and sends telemetry and its own logs, speaking the same device contract as the Zephyr
+//! `pigeon` library.
 
 #![warn(missing_docs)]
 
@@ -15,6 +16,7 @@ pub mod log;
 pub mod resp;
 pub mod state;
 pub mod telemetry;
+pub mod update;
 pub mod wire;
 
 /// A scratch directory for one unit test under the crate's own `target/`, not the system temp

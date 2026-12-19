@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
+use crate::wire::Firmware;
+
 /// The state file's contents. Every field defaults, so a file from an older build still loads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,6 +34,37 @@ pub struct State {
   pub attempt_version: Option<i32>,
   /// How many applies of `attempt_version` failed through the config's own fault.
   pub attempts: u32,
+  /// The bundle the running slot was installed from, once it checked in. Kept with its slot,
+  /// so a device back on the other slot does not claim it.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub firmware: Option<SlotFirmware>,
+  /// The firmware target last tried, so a failed one is not tried again.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub firmware_attempt: Option<FirmwareAttempt>,
+}
+
+/// A slot and the bundle it was installed from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotFirmware {
+  /// `rauc.slot` from the kernel command line.
+  pub slot: String,
+  /// What it runs.
+  pub firmware: Firmware,
+}
+
+/// Tries of one firmware target, named by its image and the `target_version` that carried it:
+/// a new target reopens them, even for the same image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareAttempt {
+  /// The image's sha256.
+  pub sha256: String,
+  /// The `target_version` that named it.
+  pub target_version: i32,
+  /// Downloads that failed on the network, the disk or the backend, bounded by the apply
+  /// budget.
+  pub failures: u32,
+  /// Why it was given up, when it was: never tried again under this target.
+  pub error: Option<String>,
 }
 
 impl State {
@@ -55,25 +88,31 @@ impl State {
     }
   }
 
-  /// Writes `path` so a power cut leaves either the old file or the new one: a temporary file
-  /// in the same directory, fsync, rename, fsync of the directory.
+  /// Writes `path` with [`write_atomic`].
   pub fn save(&self, path: &Path) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-    let dir = path
-      .parent()
-      .filter(|d| !d.as_os_str().is_empty())
-      .unwrap_or(Path::new("."));
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = dir.join(tmp_name);
-    {
-      let mut file = std::fs::File::create(&tmp)?;
-      file.write_all(&bytes)?;
-      file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)?;
-    std::fs::File::open(dir)?.sync_all()
+    write_atomic(path, &bytes)
   }
+}
+
+/// Writes `path` so a power cut leaves either the old file or the new one, and a reader never
+/// sees half of it: a temporary file in the same directory, fsync, rename, fsync of the
+/// directory.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+  let dir = path
+    .parent()
+    .filter(|d| !d.as_os_str().is_empty())
+    .unwrap_or(Path::new("."));
+  let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+  tmp_name.push(".tmp");
+  let tmp = dir.join(tmp_name);
+  {
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+  }
+  std::fs::rename(&tmp, path)?;
+  std::fs::File::open(dir)?.sync_all()
 }
 
 /// The kernel's boot id, or an empty string where `/proc` does not offer one.
@@ -124,6 +163,8 @@ mod tests {
       interval_secs: Some(30),
       attempt_version: None,
       attempts: 0,
+      firmware: None,
+      firmware_attempt: None,
     };
     state.save(&path).unwrap();
     assert_eq!(State::load(&path).0, state);

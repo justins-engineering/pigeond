@@ -33,6 +33,19 @@ pub struct ShadowReport<'a> {
   pub current_version: i32,
 }
 
+/// `target_config.firmware`: the image the pigeon should run, served at
+/// `GET <endpoint>/firmware`. Reported back in `current_config.firmware` for the bundle the
+/// running slot was installed from. Pairs with `capsules::FirmwareTarget`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Firmware {
+  /// The catalog's label for the image.
+  pub version: String,
+  /// Bytes in the image.
+  pub size: u64,
+  /// The image's sha256, 64 lowercase hex digits.
+  pub sha256: String,
+}
+
 /// `POST <endpoint>/telemetry`, batch form.
 #[derive(Debug, Serialize)]
 pub struct TelemetryBatch<'a> {

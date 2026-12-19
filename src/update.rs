@@ -1,0 +1,604 @@
+//! Firmware updates for an A/B device, by files, so the daemon needs no privilege.
+//!
+//! pigeond downloads the target's image into `update_dir`, checks its size and sha256, and
+//! writes an install request. A root unit installs the bundle and reboots; pigeond never does
+//! either. After the reboot the kernel command line names the slot that booted: the other slot
+//! means the new firmware runs, and pigeond creates the checked-in file once it has polled and
+//! reported, which a root gate unit waits on before marking the slot good. The same slot after
+//! an install that went through means the bootloader fell back: a rollback. The files and their
+//! shapes are the contract with the installer and the gate:
+//!
+//! - `bundle.raucb`: the image, written as `bundle.raucb.part` and renamed once it checks out.
+//! - `pending`: pigeond's own record of the install it asked for, written before the request.
+//! - `install-request`: `{"version","size","sha256","path"}`, for the installer.
+//! - `install-result`: `{"ok":true}` or `{"ok":false,"error":"<short>"}`, from the installer.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::APPLY_BUDGET;
+use crate::backoff::Failure;
+use crate::client::{CallError, Client, DownloadError};
+use crate::log;
+use crate::state::{write_atomic, FirmwareAttempt, SlotFirmware, State};
+use crate::wire::Firmware;
+
+const BUNDLE: &str = "bundle.raucb";
+const BUNDLE_PART: &str = "bundle.raucb.part";
+const PENDING: &str = "pending";
+const REQUEST: &str = "install-request";
+const RESULT: &str = "install-result";
+/// Longest installer error kept for telemetry; the installer's own log has the rest.
+const MAX_INSTALL_ERROR_BYTES: usize = 64;
+
+/// Where an update stands, as the `update_state` telemetry key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateState {
+  /// Nothing to do.
+  Idle,
+  /// The image is being fetched, or the fetch is waiting for a retry.
+  Downloading,
+  /// The install is requested, or the new slot booted and has not checked in yet.
+  Installing,
+  /// The installer finished; the reboot comes next.
+  AwaitingReboot,
+  /// The target's firmware runs and checked in.
+  Confirmed,
+  /// The new slot did not check in and the bootloader went back.
+  RolledBack,
+  /// The target was given up; `update_error` says why.
+  Failed,
+}
+
+impl UpdateState {
+  /// The telemetry value.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      UpdateState::Idle => "idle",
+      UpdateState::Downloading => "downloading",
+      UpdateState::Installing => "installing",
+      UpdateState::AwaitingReboot => "awaiting_reboot",
+      UpdateState::Confirmed => "confirmed",
+      UpdateState::RolledBack => "rolled_back",
+      UpdateState::Failed => "failed",
+    }
+  }
+}
+
+/// What `target_config.firmware` asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+  /// No `firmware` key.
+  None,
+  /// A `firmware` key that is not `{version, size, sha256}`.
+  Invalid,
+  /// An image to run.
+  Firmware(Firmware),
+}
+
+/// Reads `firmware` from a target config's text. A config that is not a JSON object names no
+/// firmware here; the table apply refuses it on its own.
+pub fn target(target_config: &str) -> Target {
+  let Ok(value) = serde_json::from_str::<serde_json::Value>(target_config) else {
+    return Target::None;
+  };
+  let Some(firmware) = value.get("firmware").filter(|f| !f.is_null()) else {
+    return Target::None;
+  };
+  let Ok(firmware) = serde_json::from_value::<Firmware>(firmware.clone()) else {
+    return Target::Invalid;
+  };
+  let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+  let sha_ok = firmware.sha256.len() == 64 && firmware.sha256.bytes().all(hex);
+  if firmware.version.is_empty() || firmware.size == 0 || !sha_ok {
+    return Target::Invalid;
+  }
+  Target::Firmware(firmware)
+}
+
+/// The running slot: `rauc.slot=<name>` on the kernel command line.
+pub fn slot_from_cmdline(cmdline: &str) -> Option<String> {
+  cmdline
+    .split_whitespace()
+    .find_map(|arg| arg.strip_prefix("rauc.slot="))
+    .filter(|slot| !slot.is_empty())
+    .map(str::to_string)
+}
+
+/// pigeond's record of the install it asked for. `boot_id` tells the boot that asked from the
+/// one after it; `from_slot` tells a new slot from a fallback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Pending {
+  #[serde(flatten)]
+  firmware: Firmware,
+  target_version: i32,
+  from_slot: String,
+  boot_id: String,
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+  version: &'a str,
+  size: u64,
+  sha256: &'a str,
+  path: &'a str,
+}
+
+#[derive(Deserialize)]
+struct InstallResult {
+  ok: bool,
+  #[serde(default)]
+  error: Option<String>,
+}
+
+/// The update step of one daemon.
+pub struct Updater {
+  dir: PathBuf,
+  checked_in_file: PathBuf,
+  /// The slot this boot runs, read once: it cannot change under a running kernel.
+  slot: Option<String>,
+  /// The install asked for, as last read from `pending`.
+  pending: Option<Pending>,
+  /// The new slot booted: check in once a poll and a report get through.
+  checkin_due: bool,
+  state: UpdateState,
+  error: Option<String>,
+}
+
+impl Updater {
+  /// An update step working in `dir`, reading the slot from `cmdline_file`.
+  pub fn new(dir: PathBuf, cmdline_file: &Path, checked_in_file: PathBuf) -> Updater {
+    let cmdline = std::fs::read_to_string(cmdline_file).unwrap_or_default();
+    let slot = slot_from_cmdline(&cmdline);
+    if slot.is_none() {
+      log::warn("no rauc.slot on the kernel command line: firmware updates are off");
+    }
+    Updater {
+      dir,
+      checked_in_file,
+      slot,
+      pending: None,
+      checkin_due: false,
+      state: UpdateState::Idle,
+      error: None,
+    }
+  }
+
+  /// The slot this boot runs, when the command line names one.
+  pub fn slot(&self) -> Option<&str> {
+    self.slot.as_deref()
+  }
+
+  /// Where the update stands, and why it failed when it did.
+  pub fn status(&self) -> (UpdateState, Option<&str>) {
+    (self.state, self.error.as_deref())
+  }
+
+  /// Whether a new slot is waiting to check in.
+  pub fn checkin_due(&self) -> bool {
+    self.checkin_due
+  }
+
+  /// The bundle the running slot came from, when known: a new slot not yet checked in runs the
+  /// pending bundle, and otherwise the state file's record counts only for its own slot.
+  pub fn running<'a>(&'a self, state: &'a State) -> Option<&'a Firmware> {
+    let slot = self.slot.as_deref()?;
+    if self.checkin_due {
+      return self.pending.as_ref().map(|p| &p.firmware);
+    }
+    state
+      .firmware
+      .as_ref()
+      .filter(|f| f.slot == slot)
+      .map(|f| &f.firmware)
+  }
+
+  /// Reads the install files and settles a pending install against this boot. Returns whether
+  /// `state` changed and needs saving. Runs every round, before the poll, since the installer
+  /// works while the daemon runs and the boot after it may never reach the backend.
+  pub fn settle(&mut self, state: &mut State, boot_id: &str) -> bool {
+    let pending = match std::fs::read(self.dir.join(PENDING)) {
+      Ok(bytes) => serde_json::from_slice::<Pending>(&bytes).ok(),
+      Err(_) => None,
+    };
+    let Some(pending) = pending else {
+      self.pending = None;
+      return false;
+    };
+    let result = self.read_result();
+    if pending.boot_id == boot_id {
+      match result {
+        None => self.set(UpdateState::Installing, None),
+        Some(Ok(())) => {
+          if self.state != UpdateState::AwaitingReboot {
+            log::info(&log::line(&[
+              "firmware ",
+              &pending.firmware.version,
+              " installed, waiting for the reboot",
+            ]));
+          }
+          self.set(UpdateState::AwaitingReboot, None);
+        }
+        Some(Err(e)) => {
+          self.fail(state, &pending, &install_error(&e));
+          return true;
+        }
+      }
+      self.pending = Some(pending);
+      return false;
+    }
+    let slot = self.slot.as_deref().unwrap_or("");
+    if slot != pending.from_slot {
+      // The new slot booted. It is recorded as running only once it checks in, so a slot
+      // that never does leaves the state file as it was for the fallback to read.
+      self.pending = Some(pending);
+      self.checkin_due = true;
+      self.set(UpdateState::Installing, None);
+      return false;
+    }
+    match result {
+      Some(Ok(())) => self.fail(state, &pending, "rolled_back"),
+      Some(Err(e)) => self.fail(state, &pending, &install_error(&e)),
+      None if self.dir.join(REQUEST).exists() => {
+        // Requested before a reboot the installer did not cause; it runs at boot.
+        self.pending = Some(pending);
+        self.set(UpdateState::Installing, None);
+        return false;
+      }
+      None => self.fail(state, &pending, "install_interrupted"),
+    }
+    true
+  }
+
+  /// After a poll and a report under a new slot: tells the gate unit the slot is good and
+  /// records what it runs. Returns whether `state` changed.
+  pub fn check_in(&mut self, state: &mut State) -> bool {
+    let (Some(pending), Some(slot)) = (self.pending.take(), self.slot.clone()) else {
+      self.checkin_due = false;
+      return false;
+    };
+    if let Err(e) = touch(&self.checked_in_file) {
+      log::error(&log::line(&[
+        "cannot create the checked-in file: ",
+        &e.kind().to_string(),
+      ]));
+      self.pending = Some(pending);
+      return false;
+    }
+    self.checkin_due = false;
+    log::info(&log::line(&[
+      "firmware ",
+      &pending.firmware.version,
+      " is running on slot ",
+      &slot,
+      ", checked in",
+    ]));
+    state.firmware = Some(SlotFirmware {
+      slot,
+      firmware: pending.firmware,
+    });
+    state.firmware_attempt = None;
+    self.clean_up();
+    self.set(UpdateState::Confirmed, None);
+    true
+  }
+
+  /// Acts on a firmware target the running slot does not run: downloads it, checks it and asks
+  /// for the install, unless an install is under way or this target already failed. Returns
+  /// whether `state` changed, and a failed request to hold on.
+  pub fn step(
+    &mut self,
+    client: &Client,
+    firmware: &Firmware,
+    target_version: i32,
+    state: &mut State,
+    boot_id: &str,
+  ) -> (bool, Result<(), CallError>) {
+    if self.pending.is_some() {
+      return (false, Ok(()));
+    }
+    let attempt = state
+      .firmware_attempt
+      .as_ref()
+      .filter(|a| a.sha256 == firmware.sha256 && a.target_version == target_version);
+    if let Some(error) = attempt.and_then(|a| a.error.clone()) {
+      let given_up = if error == "rolled_back" {
+        UpdateState::RolledBack
+      } else {
+        UpdateState::Failed
+      };
+      self.set(given_up, Some(error));
+      return (false, Ok(()));
+    }
+    let failures = attempt.map_or(0, |a| a.failures);
+    let Some(from_slot) = self.slot.clone() else {
+      let pending = pending_for(firmware, target_version, "", boot_id);
+      self.fail(state, &pending, "no_slot");
+      return (true, Ok(()));
+    };
+    let pending = pending_for(firmware, target_version, &from_slot, boot_id);
+
+    self.set(UpdateState::Downloading, None);
+    log::info(&log::line(&[
+      "downloading firmware ",
+      &firmware.version,
+      " (",
+      &firmware.size.to_string(),
+      " bytes)",
+    ]));
+    let fetched = self.download(client, firmware).and_then(|()| {
+      self.request(&pending).map_err(|e| {
+        log::error(&log::line(&[
+          "cannot write the install request: ",
+          &e.kind().to_string(),
+        ]));
+        let _ = std::fs::remove_file(self.dir.join(PENDING));
+        Fetch::Disk
+      })
+    });
+    let error = match fetched {
+      Ok(()) => None,
+      Err(Fetch::Mismatch(code)) => {
+        self.fail(state, &pending, code);
+        return (true, Ok(()));
+      }
+      // The token or the rate limit: the backend's state, not this image's. Hold, unspent.
+      Err(Fetch::Call(e @ CallError::Retry(Failure::Auth | Failure::RateLimited(_)))) => {
+        return (false, Err(e));
+      }
+      Err(Fetch::Call(e)) => Some((client.last_failure().unwrap_or("network"), Err(e))),
+      Err(Fetch::Disk) => Some(("disk", Ok(()))),
+    };
+    if let Some((code, hold)) = error {
+      let failures = failures.saturating_add(1);
+      if failures >= APPLY_BUDGET {
+        self.fail(state, &pending, "download");
+      } else {
+        state.firmware_attempt = Some(FirmwareAttempt {
+          sha256: firmware.sha256.clone(),
+          target_version,
+          failures,
+          error: None,
+        });
+        self.set(UpdateState::Downloading, Some(code.to_string()));
+      }
+      return (true, hold);
+    }
+    log::info(&log::line(&[
+      "firmware ",
+      &firmware.version,
+      " checked, install requested",
+    ]));
+    self.pending = Some(pending);
+    self.set(UpdateState::Installing, None);
+    (false, Ok(()))
+  }
+
+  /// A `firmware` key this step cannot read: nothing to fetch, and nothing reported as done.
+  pub fn invalid(&mut self) {
+    if self.pending.is_none() && !self.checkin_due {
+      self.set(UpdateState::Failed, Some("bad_firmware".to_string()));
+    }
+  }
+
+  /// Sets the state when no target firmware is outstanding.
+  pub fn idle(&mut self, done: bool) {
+    if self.pending.is_none() && !self.checkin_due {
+      let state = if done {
+        UpdateState::Confirmed
+      } else {
+        UpdateState::Idle
+      };
+      self.set(state, None);
+    }
+  }
+
+  fn download(&self, client: &Client, firmware: &Firmware) -> Result<(), Fetch> {
+    // An old bundle is never needed again and /data is small: room for one image at a time.
+    let _ = std::fs::remove_file(self.dir.join(BUNDLE));
+    let part = self.dir.join(BUNDLE_PART);
+    let file = std::fs::File::create(&part).map_err(|_| Fetch::Disk)?;
+    let mut out = Hashing {
+      file,
+      sha: ring::digest::Context::new(&ring::digest::SHA256),
+    };
+    let fetched = client.download("/firmware", firmware.size, &mut out);
+    let fetched = fetched.and_then(|()| out.file.sync_all().map_err(|_| DownloadError::Write));
+    if let Err(e) = fetched {
+      let _ = std::fs::remove_file(&part);
+      return Err(match e {
+        DownloadError::Call(e) => Fetch::Call(e),
+        DownloadError::Size => Fetch::Mismatch("size"),
+        DownloadError::Write => Fetch::Disk,
+      });
+    }
+    if hex(out.sha.finish().as_ref()) != firmware.sha256 {
+      let _ = std::fs::remove_file(&part);
+      return Err(Fetch::Mismatch("sha256"));
+    }
+    std::fs::rename(&part, self.dir.join(BUNDLE)).map_err(|_| Fetch::Disk)
+  }
+
+  /// The pending record first, so a request is never seen without the record that settles it.
+  fn request(&self, pending: &Pending) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(pending).map_err(std::io::Error::other)?;
+    write_atomic(&self.dir.join(PENDING), &bytes)?;
+    let bundle = self.dir.join(BUNDLE);
+    let request = Request {
+      version: &pending.firmware.version,
+      size: pending.firmware.size,
+      sha256: &pending.firmware.sha256,
+      path: bundle.to_str().unwrap_or_default(),
+    };
+    let bytes = serde_json::to_vec(&request).map_err(std::io::Error::other)?;
+    write_atomic(&self.dir.join(REQUEST), &bytes)
+  }
+
+  fn read_result(&self) -> Option<Result<(), String>> {
+    let bytes = std::fs::read(self.dir.join(RESULT)).ok()?;
+    let Ok(result) = serde_json::from_slice::<InstallResult>(&bytes) else {
+      return Some(Err("bad_result".to_string()));
+    };
+    if result.ok {
+      return Some(Ok(()));
+    }
+    Some(Err(result.error.unwrap_or_default()))
+  }
+
+  /// Gives up a target: it is not tried again under the same `target_version`.
+  fn fail(&mut self, state: &mut State, pending: &Pending, code: &str) {
+    if code == "rolled_back" {
+      log::warn(&log::line(&[
+        "firmware ",
+        &pending.firmware.version,
+        " did not check in, the bootloader went back: rolled back",
+      ]));
+    } else {
+      log::warn(&log::line(&[
+        "firmware ",
+        &pending.firmware.version,
+        " not installed: ",
+        code,
+      ]));
+    }
+    state.firmware_attempt = Some(FirmwareAttempt {
+      sha256: pending.firmware.sha256.clone(),
+      target_version: pending.target_version,
+      failures: 0,
+      error: Some(code.to_string()),
+    });
+    self.pending = None;
+    self.checkin_due = false;
+    self.clean_up();
+    let given_up = if code == "rolled_back" {
+      UpdateState::RolledBack
+    } else {
+      UpdateState::Failed
+    };
+    self.set(given_up, Some(code.to_string()));
+  }
+
+  /// Removes what an install leaves. The request belongs to the installer, which removes it.
+  fn clean_up(&self) {
+    for name in [PENDING, RESULT, BUNDLE, BUNDLE_PART] {
+      let _ = std::fs::remove_file(self.dir.join(name));
+    }
+  }
+
+  fn set(&mut self, state: UpdateState, error: Option<String>) {
+    self.state = state;
+    self.error = error;
+  }
+}
+
+enum Fetch {
+  Call(CallError),
+  /// The image is not the one the target names.
+  Mismatch(&'static str),
+  Disk,
+}
+
+/// Writes the image to disk and hashes it on the way, so it is read once.
+struct Hashing {
+  file: std::fs::File,
+  sha: ring::digest::Context,
+}
+
+impl Write for Hashing {
+  fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    let n = self.file.write(buf)?;
+    self.sha.update(&buf[..n]);
+    Ok(n)
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    self.file.flush()
+  }
+}
+
+fn pending_for(firmware: &Firmware, target_version: i32, slot: &str, boot_id: &str) -> Pending {
+  Pending {
+    firmware: firmware.clone(),
+    target_version,
+    from_slot: slot.to_string(),
+    boot_id: boot_id.to_string(),
+  }
+}
+
+/// `install:<error>`, cut to fit a telemetry value and kept to one plain line.
+fn install_error(error: &str) -> String {
+  let mut code = String::with_capacity(8 + MAX_INSTALL_ERROR_BYTES);
+  code.push_str("install:");
+  for c in error.chars().filter(|c| !c.is_control()) {
+    if code.len() + c.len_utf8() > 8 + MAX_INSTALL_ERROR_BYTES {
+      break;
+    }
+    code.push(c);
+  }
+  code
+}
+
+fn touch(path: &Path) -> std::io::Result<()> {
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir)?;
+  }
+  std::fs::File::create(path).map(|_| ())
+}
+
+fn hex(bytes: &[u8]) -> String {
+  const HEX: &[u8; 16] = b"0123456789abcdef";
+  let mut out = String::with_capacity(bytes.len() * 2);
+  for &b in bytes {
+    out.push(HEX[usize::from(b >> 4)] as char);
+    out.push(HEX[usize::from(b & 0xf)] as char);
+  }
+  out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+  #[test]
+  fn reads_the_target_firmware() {
+    let text = r#"{"firmware":{"version":"1.1","size":4,"sha256":"SHA"}}"#.replace("SHA", SHA);
+    let Target::Firmware(f) = target(&text) else {
+      panic!("no firmware in {text}");
+    };
+    assert_eq!((f.version.as_str(), f.size), ("1.1", 4));
+    assert_eq!(target("{}"), Target::None);
+    assert_eq!(target(r#"{"firmware":null}"#), Target::None);
+    assert_eq!(target("not json"), Target::None);
+    assert_eq!(target(r#"{"firmware":{"version":"1"}}"#), Target::Invalid);
+    let upper = text.replace(SHA, &SHA.to_uppercase());
+    assert_eq!(target(&upper), Target::Invalid);
+    let empty = text.replace("\"size\":4", "\"size\":0");
+    assert_eq!(target(&empty), Target::Invalid);
+  }
+
+  #[test]
+  fn reads_the_slot_from_the_command_line() {
+    let line = "BOOT_IMAGE=/bzImage root=/dev/vda2 rauc.slot=B console=ttyS0\n";
+    assert_eq!(slot_from_cmdline(line).as_deref(), Some("B"));
+    assert_eq!(slot_from_cmdline("root=/dev/vda2 quiet"), None);
+    assert_eq!(slot_from_cmdline("rauc.slot="), None);
+  }
+
+  #[test]
+  fn sha256_is_hex_of_the_digest() {
+    let digest = ring::digest::digest(&ring::digest::SHA256, b"test");
+    assert_eq!(hex(digest.as_ref()), SHA);
+  }
+
+  #[test]
+  fn an_install_error_is_one_short_line() {
+    assert_eq!(install_error("no space"), "install:no space");
+    assert_eq!(install_error("a\nb"), "install:ab");
+    let long = "x".repeat(200);
+    assert_eq!(install_error(&long).len(), 8 + MAX_INSTALL_ERROR_BYTES);
+  }
+}

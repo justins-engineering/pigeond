@@ -29,8 +29,12 @@ under 5 s):
    from the copy of the applied config in the state file, so a sign that reboots during an
    outage gets its config back without waiting for the backend.
 3. On a clean apply, `POST <endpoint>/shadow` with the config as applied and the version.
-4. Take a telemetry reading and send everything pending as one batch with `age_secs`.
-5. Upload new warnings and errors as one log chunk, if there are any. A line that repeats the one
+   While the target names firmware the device does not run yet, the version stays below the
+   target (see [Firmware updates](#firmware-updates)).
+4. With `update_dir` set, act on `target_config.firmware`: download, check and hand it to the
+   installer.
+5. Take a telemetry reading and send everything pending as one batch with `age_secs`.
+6. Upload new warnings and errors as one log chunk, if there are any. A line that repeats the one
    logged just before it is not uploaded again, so a fault that warns every round (Redis down)
    costs one chunk, not one a round.
 
@@ -52,8 +56,9 @@ text, all in one `MULTI`/`EXEC`, then optionally `PUBLISH`es the table names. Th
 software's real key layout, its reload signal and the XML files are the vendor's to name; one
 key per table is the shape those grow from. `apply = "noop"` accepts every config and writes
 nothing, for a bench with no sign software. The reported `current_config` carries only what the
-daemon applies, `telemetry_interval` and the five tables: `firmware`, `reboot`, `log` and any
-other key are not acted on, so they are left out rather than reported as done.
+daemon applies, `telemetry_interval` and the five tables, plus `firmware` for the bundle the
+running slot came from when that is known. `reboot`, `log` and any other key are not acted on,
+so they are left out rather than reported as done.
 
 ### Telemetry
 
@@ -65,9 +70,14 @@ other key are not acted on, so they are left out rather than reported as done.
 | `applied_version` | last cleanly applied `target_version`, or `none` |
 | `apply_state`, `apply_error` | `none`, `ok` or `error` with a short code |
 | `redis` | `ok` or `down`, from a `PING` |
+| `fw_version` | the running bundle's version, or `unknown` |
+| `fw_slot` | `rauc.slot` from the kernel command line |
+| `update_state` | `idle`, `downloading`, `installing`, `awaiting_reboot`, `confirmed`, `rolled_back`, `failed` |
+| `update_error` | why, as a short code (`size`, `sha256`, `download`, `install:...`, ...) |
 | anything else | the sign-health hook: `key=value` lines from `health_file` |
 
-The hook is the `Health` trait; it cannot overwrite the daemon's keys, and adds at most 64 keys
+The `fw_*` and `update_*` keys are sent only with `update_dir` set. The hook is the `Health`
+trait; it cannot overwrite the daemon's keys, and adds at most 64 keys
 and 8 KiB to a reading, logging a warning when it is cut. Readings taken while the
 backend is unreachable are kept (up to 64, a day old at most) and arrive later with their ages.
 Each reading is one billable message, batched or not.
@@ -90,6 +100,41 @@ state or token.
 
 Tokens expire a year after they are minted, and there is no device route to rotate one yet, so
 a token file has to be replaced before then.
+
+### Firmware updates
+
+For an A/B Linux image whose updates a root installer applies (RAUC in the demo image).
+pigeond stays unprivileged: it never installs or reboots, it only exchanges files with two root
+units in `update_dir`, which must survive a slot change (`/data/pigeond` in the demo). The
+state file moves there too unless `state_file` names another place.
+
+1. A `target_config.firmware` of `{version, size, sha256}` that the running slot does not run is
+   fetched whole with one `GET <endpoint>/firmware` (no `Range`, so the per-request limit never
+   applies) into `bundle.raucb.part`, streamed to disk with a size cap from the target and a
+   timeout that allows 16 KiB/s. A wrong size or sha256 gives the target up.
+2. The checked image is renamed `bundle.raucb`. pigeond writes its own record, `pending`
+   (`sha256`, `version`, `size`, `target_version`, `from_slot`, `boot_id`), then
+   `install-request` (`{"version","size","sha256","path"}`).
+3. The installer unit runs the install, writes `install-result` (`{"ok":true}` or
+   `{"ok":false,"error":"..."}`), removes the request and reboots on success.
+4. After the boot, `rauc.slot` on `/proc/cmdline` tells which slot runs. The other slot than
+   `from_slot`: once a poll and a report both get through, pigeond creates
+   `/run/pigeond/checked-in`, which a root gate unit waits on before marking the slot good, and
+   records the bundle as the slot's. Without it the gate reboots and the bootloader goes back.
+   The same slot after an install that went through is a rollback.
+
+`current_version` reaches `target_version` only once the target's firmware runs, or when the
+target names none; until then it stays at the backend's copy below the target, or 0 when that
+copy already claims it, so the dashboard reads "Behind". Table applies go ahead meanwhile.
+
+A target that fails (wrong size or hash, an install that fails, a rollback) is not tried again
+for the same sha256 and `target_version`; a new target, such as the dashboard's re-push, reopens
+it. A download that fails on the network, the disk or the backend backs off as any request does
+and is given up after three tries. The download runs inside the round, so a large image delays
+that round's telemetry.
+
+Without `update_dir` a firmware target is logged once as not acted on and never reported as
+applied.
 
 ## Running it
 
@@ -126,6 +171,8 @@ C code; the armv7 build links with the toolchain's own `rust-lld`. About 1.8 MB 
   OpenSSL and no dependence on the image's CA store. The roots are frozen into the binary until a
   new one ships. Held at 3.5 in `Cargo.toml`: 3.6 puts aws-lc-rs behind the same feature, which
   does not cross-build for armv7 with `scripts/build-static.sh`.
+- `ring`: the sha256 of a downloaded firmware image. rustls already builds it at this version,
+  so naming it adds no crate.
 
 Everything else is `std`: the config file is a flat TOML subset parsed by hand, and Redis is
 spoken over a hand-written RESP2 client, because the `redis` crate needs Rust 1.88 and enables

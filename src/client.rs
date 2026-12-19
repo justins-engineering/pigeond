@@ -1,15 +1,22 @@
 //! HTTPS to the pigeon's device routes, with the bearer token on every request.
 
 use std::cell::Cell;
+use std::io::{Read, Write};
 use std::time::Duration;
 
 use crate::backoff::Failure;
 
 /// Sent on every request. Edge security can refuse generic agents before the token is read.
 pub const USER_AGENT: &str = concat!("pigeond/", env!("CARGO_PKG_VERSION"));
-/// Largest response body read. A shadow is the only body the daemon parses.
+/// Largest response body read into memory. A shadow is the only body the daemon parses; a
+/// firmware image goes to disk through [`Client::download`] instead.
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// The slowest transfer a download is given time for, on top of [`REQUEST_TIMEOUT`]: a weak
+/// cellular link still finishes, and only a stalled one times out.
+const MIN_DOWNLOAD_BYTES_PER_SEC: u64 = 16 * 1024;
+/// Read and written per step of a download.
+const DOWNLOAD_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Why a request did not succeed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +35,17 @@ impl CallError {
       CallError::Refused(_) => Failure::Transient,
     }
   }
+}
+
+/// Why a download did not complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadError {
+  /// The request failed the way any other can.
+  Call(CallError),
+  /// The body is not the size asked for.
+  Size,
+  /// Writing the body out failed.
+  Write,
 }
 
 /// A client for one pigeon. Deliberately not `Debug`: it holds the token.
@@ -92,6 +110,68 @@ impl Client {
       .header("Authorization", &self.authorization)
       .header("Content-Type", content_type);
     self.finish(request.send(body))
+  }
+
+  /// `GET <endpoint><path>`, streaming a body of exactly `size` bytes into `out`. No `Range`
+  /// header, so one request carries the whole object and the per-request rate limit never
+  /// comes into it. The timeout grows with `size`.
+  pub fn download(&self, path: &str, size: u64, out: &mut dyn Write) -> Result<(), DownloadError> {
+    let timeout = REQUEST_TIMEOUT + Duration::from_secs(size / MIN_DOWNLOAD_BYTES_PER_SEC);
+    let request = self
+      .agent
+      .get(&self.url(path))
+      .header("Authorization", &self.authorization)
+      .config()
+      .timeout_global(Some(timeout))
+      .build();
+    self.last_failure.set(None);
+    let transient = |e: &ureq::Error| {
+      self.last_failure.set(Some(kind(e)));
+      DownloadError::Call(CallError::Retry(Failure::Transient))
+    };
+    let mut response = request.call().map_err(|e| transient(&e))?;
+    let status = response.status().as_u16();
+    if !(200..=299).contains(&status) {
+      match status {
+        300..=399 => self.last_failure.set(Some("redirect")),
+        500.. => self.last_failure.set(Some("5xx")),
+        _ => {}
+      }
+      return outcome(&response, status)
+        .map(|_| ())
+        .map_err(DownloadError::Call);
+    }
+    let length = response
+      .headers()
+      .get("content-length")
+      .and_then(|v| v.to_str().ok())
+      .and_then(|v| v.parse::<u64>().ok());
+    if length.is_some_and(|n| n != size) {
+      return Err(DownloadError::Size);
+    }
+    let mut reader = response.body_mut().with_config().limit(size).reader();
+    let mut buf = [0u8; DOWNLOAD_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+      let n = match reader.read(&mut buf) {
+        Ok(0) => break,
+        Ok(n) => n,
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+        Err(e) => {
+          let e = ureq::Error::from(e);
+          if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
+            return Err(DownloadError::Size);
+          }
+          return Err(transient(&e));
+        }
+      };
+      out.write_all(&buf[..n]).map_err(|_| DownloadError::Write)?;
+      total += n as u64;
+    }
+    if total != size {
+      return Err(DownloadError::Size);
+    }
+    Ok(())
   }
 
   fn url(&self, path: &str) -> String {
@@ -194,7 +274,6 @@ fn outcome(response: &ureq::http::Response<ureq::Body>, status: u16) -> Result<V
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::io::{Read, Write};
 
   fn endpoint(port: u16) -> String {
     let mut s = String::from("https://127.0.0.1:");

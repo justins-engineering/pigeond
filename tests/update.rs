@@ -1,0 +1,532 @@
+//! The firmware update step against the mock backend, with the root installer and the reboots
+//! played by the test: download, check, request, boot into the new slot, check in, roll back.
+
+mod common;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::{scratch, update_agent, MockDovecote, MockRedis, TOKEN};
+use pigeond::agent::Agent;
+use pigeond::apply::{Apply, NoopApply, RedisApply};
+
+const FIRMWARE: &str = "/device/pigeons/pigeon-under-test/firmware";
+const SHADOW: &str = "/device/pigeons/pigeon-under-test/shadow";
+const TELEMETRY: &str = "/device/pigeons/pigeon-under-test/telemetry";
+
+/// A bundle's bytes, different for each version.
+fn image(version: &str) -> Vec<u8> {
+  let mut bytes = Vec::with_capacity(40_000);
+  while bytes.len() < 40_000 {
+    bytes.extend_from_slice(version.as_bytes());
+    bytes.push(b'.');
+  }
+  bytes
+}
+
+fn sha256(bytes: &[u8]) -> String {
+  const HEX: &[u8; 16] = b"0123456789abcdef";
+  let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+  let mut out = String::with_capacity(64);
+  for &b in digest.as_ref() {
+    out.push(HEX[usize::from(b >> 4)] as char);
+    out.push(HEX[usize::from(b & 0xf)] as char);
+  }
+  out
+}
+
+fn firmware(version: &str, size: usize, sha: &str) -> serde_json::Value {
+  serde_json::json!({"version": version, "size": size, "sha256": sha})
+}
+
+/// Points the pigeon at `bytes` as firmware `version`, with `extra` keys in the target.
+fn target(dovecote: &MockDovecote, version: &str, bytes: &[u8], extra: serde_json::Value) {
+  let mut config = extra;
+  config["firmware"] = firmware(version, bytes.len(), &sha256(bytes));
+  let mut p = dovecote.pigeon.lock().unwrap();
+  p.image = bytes.to_vec();
+  p.put_target(&config.to_string());
+}
+
+/// The root installer: takes the request, says how it went, removes the request.
+fn install(dir: &Path, ok: bool) {
+  let data = dir.join("data");
+  let request: serde_json::Value =
+    serde_json::from_slice(&std::fs::read(data.join("install-request")).unwrap()).unwrap();
+  let bundle = std::fs::read(request["path"].as_str().unwrap()).unwrap();
+  assert_eq!(sha256(&bundle), request["sha256"]);
+  assert_eq!(bundle.len() as u64, request["size"].as_u64().unwrap());
+  let result = if ok {
+    r#"{"ok":true}"#
+  } else {
+    r#"{"ok":false,"error":"Failed to verify bundle"}"#
+  };
+  std::fs::write(data.join("install-result"), result).unwrap();
+  std::fs::remove_file(data.join("install-request")).unwrap();
+}
+
+/// Ticks far enough apart that every one takes a telemetry reading.
+struct Clock(Instant, u64);
+
+impl Clock {
+  fn new() -> Clock {
+    Clock(Instant::now(), 0)
+  }
+
+  fn tick(&mut self, agent: &mut Agent) -> Duration {
+    self.1 += 3600;
+    agent.tick(self.0 + Duration::from_secs(self.1))
+  }
+}
+
+/// The newest telemetry reading the backend got.
+fn metrics(dovecote: &MockDovecote) -> serde_json::Value {
+  let p = dovecote.pigeon.lock().unwrap();
+  let posts = p.requests_to("POST", TELEMETRY);
+  let batch: serde_json::Value = serde_json::from_slice(&posts.last().unwrap().body).unwrap();
+  batch["reports"].as_array().unwrap().last().unwrap()["metrics"].clone()
+}
+
+fn downloads(dovecote: &MockDovecote) -> usize {
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .requests_to("GET", FIRMWARE)
+    .len()
+}
+
+/// (target_version, current_version, current_config) as the backend holds them.
+fn shadow(dovecote: &MockDovecote) -> (i32, i32, serde_json::Value) {
+  let p = dovecote.pigeon.lock().unwrap();
+  let current = serde_json::from_str(&p.current_config).unwrap();
+  (p.target_version, p.current_version, current)
+}
+
+fn noop() -> Box<dyn Apply> {
+  Box::new(NoopApply)
+}
+
+#[test]
+fn a_good_image_is_downloaded_checked_and_requested() {
+  let dir = scratch("update-good");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+
+  let data = dir.join("data");
+  assert_eq!(std::fs::read(data.join("bundle.raucb")).unwrap(), bytes);
+  assert!(!data.join("bundle.raucb.part").exists());
+  let request: serde_json::Value =
+    serde_json::from_slice(&std::fs::read(data.join("install-request")).unwrap()).unwrap();
+  assert_eq!(
+    request,
+    serde_json::json!({"version": "1.1", "size": bytes.len(), "sha256": sha256(&bytes),
+      "path": data.join("bundle.raucb").to_str().unwrap()})
+  );
+  let pending: serde_json::Value =
+    serde_json::from_slice(&std::fs::read(data.join("pending")).unwrap()).unwrap();
+  assert_eq!(pending["from_slot"], "A");
+  assert_eq!(pending["target_version"], 2);
+  assert!(
+    data.join("state.json").exists(),
+    "the state lives in update_dir"
+  );
+
+  let get = &dovecote.pigeon.lock().unwrap().requests_to("GET", FIRMWARE)[0];
+  assert!(!get.headers.contains_key("range"), "one whole-object GET");
+  assert_eq!(get.headers["authorization"], ["Bearer ", TOKEN].concat());
+
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(target_version, 2);
+  assert_eq!(
+    current_version, 0,
+    "held below the target until the image runs"
+  );
+  assert!(current.get("firmware").is_none());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "installing");
+  assert_eq!(m["fw_version"], "unknown");
+  assert_eq!(m["fw_slot"], "A");
+
+  // The installer has not run yet: nothing more is fetched or requested.
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  install(&dir, true);
+  clock.tick(&mut agent);
+  assert_eq!(metrics(&dovecote)["update_state"], "awaiting_reboot");
+  assert_eq!(downloads(&dovecote), 1);
+}
+
+#[test]
+fn a_wrong_size_is_refused_and_not_tried_again() {
+  let dir = scratch("update-size");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    p.image = bytes.clone();
+    let config = serde_json::json!({"firmware": firmware("1.1", bytes.len() + 1, &sha256(&bytes))});
+    p.put_target(&config.to_string());
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 1);
+  let data = dir.join("data");
+  assert!(!data.join("install-request").exists());
+  assert!(!data.join("bundle.raucb").exists());
+  assert!(!data.join("bundle.raucb.part").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "size");
+  assert_eq!(shadow(&dovecote).1, 0);
+}
+
+#[test]
+fn a_wrong_hash_is_refused_and_not_tried_again() {
+  let dir = scratch("update-hash");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    p.image = bytes.clone();
+    let other = sha256(b"another image");
+    let config = serde_json::json!({"firmware": firmware("1.1", bytes.len(), &other)});
+    p.put_target(&config.to_string());
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  assert!(!dir.join("data").join("install-request").exists());
+  assert!(!dir.join("data").join("bundle.raucb").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "sha256");
+  assert_eq!(shadow(&dovecote).1, 0);
+}
+
+#[test]
+fn a_network_failure_backs_off_and_retries_within_the_budget() {
+  let dir = scratch("update-network");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("GET", "/firmware", 503, None);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  let hold = clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(hold >= Duration::from_secs(5) && hold <= Duration::from_millis(7500));
+  assert!(!dir.join("data").join("install-request").exists());
+
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 2);
+  assert!(dir.join("data").join("install-request").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+}
+
+#[test]
+fn a_download_that_keeps_failing_is_given_up() {
+  let dir = scratch("update-network-budget");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    for _ in 0..3 {
+      p.force("GET", "/firmware", 502, None);
+    }
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  // The reading is taken before the failed send; the next round delivers it.
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 3);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "download");
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 3);
+}
+
+#[test]
+fn the_new_slot_checks_in_and_reports_the_target() {
+  let dir = scratch("update-checkin");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  let mut clock = Clock::new();
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert!(dir.join("run").join("checked-in").exists());
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+  assert_eq!(
+    current["firmware"],
+    firmware("1.1", bytes.len(), &sha256(&bytes))
+  );
+  let data = dir.join("data");
+  for name in ["pending", "install-result", "bundle.raucb"] {
+    assert!(!data.join(name).exists(), "{name} left behind");
+  }
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "1.1");
+  assert_eq!(m["fw_slot"], "B");
+  assert_eq!(m["update_state"], "confirmed");
+
+  // A restart under the same boot is in sync: no report, no download.
+  let posts = dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .requests_to("POST", SHADOW)
+    .len();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  let p = dovecote.pigeon.lock().unwrap();
+  assert_eq!(p.requests_to("POST", SHADOW).len(), posts);
+  assert_eq!(p.requests_to("GET", FIRMWARE).len(), 1);
+}
+
+#[test]
+fn a_check_in_that_failed_is_retried_with_its_own_report() {
+  let dir = scratch("update-checkin-retry");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  // The report lands, but the checked-in file cannot be made: its directory is a file.
+  std::fs::write(dir.join("run"), b"").unwrap();
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  let (target_version, current_version, _) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+  assert!(dir.join("data").join("pending").exists());
+
+  // In sync with nothing to apply, the check-in still needs a report that gets through.
+  std::fs::remove_file(dir.join("run")).unwrap();
+  let posts = dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .requests_to("POST", SHADOW)
+    .len();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(dir.join("run").join("checked-in").exists());
+  assert_eq!(
+    dovecote
+      .pigeon
+      .lock()
+      .unwrap()
+      .requests_to("POST", SHADOW)
+      .len(),
+    posts + 1
+  );
+  assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
+}
+
+/// 1.1 installed into slot B and checked in, the backend at its version.
+fn on_1_1(dir: &Path, dovecote: &MockDovecote) -> Vec<u8> {
+  let bytes = image("1.1");
+  target(dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(dir, dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(dir, true);
+  update_agent(dir, dovecote, noop(), "boot-2", "B").tick(Instant::now());
+  std::fs::remove_file(dir.join("run").join("checked-in")).unwrap();
+  bytes
+}
+
+#[test]
+fn a_rollback_is_reported_behind_and_not_tried_again() {
+  let dir = scratch("update-rollback");
+  let dovecote = MockDovecote::start(TOKEN);
+  let old = on_1_1(&dir, &dovecote);
+  let (_, version_1_1, _) = shadow(&dovecote);
+
+  let broken = image("1.2");
+  target(&dovecote, "1.2", &broken, serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-3", "B");
+  clock.tick(&mut agent);
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+  install(&dir, true);
+
+  // 1.2 boots slot A but never reaches the backend, so it never checks in.
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("GET", "/shadow", 503, None);
+  let mut broken_boot = update_agent(&dir, &dovecote, noop(), "boot-4", "A");
+  broken_boot.tick(Instant::now());
+  assert!(!dir.join("run").join("checked-in").exists());
+
+  // The gate reboots and the bootloader goes back to B.
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-5", "B");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, version_1_1, "still 1.1's version");
+  assert!(
+    current_version < target_version,
+    "the dashboard reads Behind"
+  );
+  assert_eq!(
+    current["firmware"],
+    firmware("1.1", old.len(), &sha256(&old))
+  );
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "1.1");
+  assert_eq!(m["fw_slot"], "B");
+  assert_eq!(m["update_state"], "rolled_back");
+  assert_eq!(m["update_error"], "rolled_back");
+  assert_eq!(downloads(&dovecote), 2, "1.2 is not fetched again");
+  assert!(!dir.join("data").join("pending").exists());
+}
+
+#[test]
+fn a_failed_install_is_not_tried_again_and_a_new_target_reopens_it() {
+  let dir = scratch("update-reopen");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  install(&dir, false);
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install:Failed to verify bundle");
+  assert_eq!(downloads(&dovecote), 1);
+
+  // The dashboard's re-push: the same image under a new target_version.
+  target(
+    &dovecote,
+    "1.1",
+    &bytes,
+    serde_json::json!({"firmware_repush": 1}),
+  );
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 2);
+  assert!(dir.join("data").join("install-request").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+}
+
+#[test]
+fn tables_apply_at_once_and_the_version_waits_for_the_firmware() {
+  let dir = scratch("update-tables");
+  let dovecote = MockDovecote::start(TOKEN);
+  let redis = MockRedis::tcp();
+  let redis_apply = || -> Box<dyn Apply> {
+    Box::new(RedisApply {
+      addr: redis.addr.clone(),
+      notify_channel: None,
+    })
+  };
+  let bytes = image("1.1");
+  target(
+    &dovecote,
+    "1.1",
+    &bytes,
+    serde_json::json!({"telemetry_interval": 30, "ipd_layout": {"rows": 2}}),
+  );
+  let mut agent = update_agent(&dir, &dovecote, redis_apply(), "boot-1", "A");
+  let wait = agent.tick(Instant::now());
+  assert_eq!(wait, Duration::from_secs(30));
+  assert_eq!(redis.names(), ["MULTI", "SET", "EXEC"]);
+  assert_eq!(
+    redis.log.lock().unwrap().store["ipd_layout"],
+    r#"{"rows":2}"#
+  );
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, 0);
+  assert_eq!(
+    current,
+    serde_json::json!({"telemetry_interval": 30, "ipd_layout": {"rows": 2}})
+  );
+
+  // Polls while the install runs neither rewrite the tables nor report again.
+  redis.clear();
+  let posts = dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .requests_to("POST", SHADOW)
+    .len();
+  agent.tick(Instant::now());
+  assert!(redis.names().is_empty());
+  assert_eq!(
+    dovecote
+      .pigeon
+      .lock()
+      .unwrap()
+      .requests_to("POST", SHADOW)
+      .len(),
+    posts
+  );
+
+  install(&dir, true);
+  let mut agent = update_agent(&dir, &dovecote, redis_apply(), "boot-2", "B");
+  agent.tick(Instant::now());
+  assert_eq!(
+    redis.names(),
+    ["MULTI", "SET", "EXEC"],
+    "rewritten after the boot"
+  );
+  let (_, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+  assert_eq!(current["ipd_layout"]["rows"], 2);
+  assert_eq!(current["firmware"]["version"], "1.1");
+  assert!(dir.join("run").join("checked-in").exists());
+}
+
+#[test]
+fn a_target_with_no_firmware_applies_as_before() {
+  let dir = scratch("update-no-firmware");
+  let dovecote = MockDovecote::start(TOKEN);
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .put_target(r#"{"ipd_layout":{"rows":3}}"#);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+  assert_eq!(current, serde_json::json!({"ipd_layout": {"rows": 3}}));
+  assert_eq!(downloads(&dovecote), 0);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "idle");
+  assert_eq!(m["fw_version"], "unknown");
+  assert!(!dir.join("data").join("install-request").exists());
+}

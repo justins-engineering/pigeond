@@ -26,3 +26,7 @@ endpoint = "https://api.pidgeiot.com/device/pigeons/<pigeon_id>"
 #health_file = "/run/sign/health"
 
 #state_file = "/var/lib/pigeond/state.json"
+
+# A/B firmware updates through a root installer: where the image, the install request and, unless
+# state_file says otherwise, the state file go. Must survive a slot change.
+#update_dir = "/data/pigeond"
