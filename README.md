@@ -77,10 +77,10 @@ so they are left out rather than reported as done.
 | anything else | the sign-health hook: `key=value` lines from `health_file` |
 
 The `fw_*` and `update_*` keys are sent only with `update_dir` set. The hook is the `Health`
-trait; it cannot overwrite the daemon's keys, and adds at most 64 keys
-and 8 KiB to a reading, logging a warning when it is cut. Readings taken while the
-backend is unreachable are kept (up to 64, a day old at most) and arrive later with their ages.
-Each reading is one billable message, batched or not.
+trait; it cannot overwrite the daemon's keys, and adds at most 64 keys and 8 KiB to a reading,
+logging a warning when it is cut. Readings taken while the backend is unreachable are kept (up
+to 64, a day old at most) and arrive later with their ages. Each reading is one billable
+message, batched or not.
 
 ### Failures
 
@@ -106,7 +106,10 @@ a token file has to be replaced before then.
 For an A/B Linux image whose updates a root installer applies (RAUC in the demo image).
 pigeond stays unprivileged: it never installs or reboots, it only exchanges files with two root
 units in `update_dir`, which must survive a slot change (`/data/pigeond` in the demo). The
-state file moves there too unless `state_file` names another place.
+state file moves there too unless `state_file` names another place. The shipped unit's
+`ProtectSystem=strict` keeps both out of reach, so a drop-in adds `ReadWritePaths=` naming
+`update_dir`, and `RuntimeDirectory=pigeond` for `/run/pigeond/checked-in`; without them every
+update rolls back.
 
 1. A `target_config.firmware` of `{version, size, sha256}` that the running slot does not run is
    fetched whole with one `GET <endpoint>/firmware` (no `Range`, so the per-request limit never
@@ -135,9 +138,9 @@ copy already claims it, so the dashboard reads "Behind". Table applies go ahead 
 
 A target that fails (wrong size or hash, an install that fails, a rollback) is not tried again
 for the same sha256 and `target_version`; a new target, such as the dashboard's re-push, reopens
-it. A download that fails on the network, the disk or the backend backs off as any request does
-and is given up after three tries. The download runs inside the round, so a large image delays
-that round's telemetry.
+it. A download that fails on the network or the backend backs off as any request does, and one
+that fails on the disk is tried again at the next round; either is given up after three tries.
+The download runs inside the round, so a large image delays that round's telemetry.
 
 Without `update_dir` a firmware target is logged once as not acted on and never reported as
 applied.

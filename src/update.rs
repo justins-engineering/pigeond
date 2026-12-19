@@ -346,12 +346,7 @@ impl Updater {
       .as_ref()
       .filter(|a| a.sha256 == firmware.sha256 && a.target_version == target_version);
     if let Some(error) = attempt.and_then(|a| a.error.clone()) {
-      let given_up = if error == "rolled_back" {
-        UpdateState::RolledBack
-      } else {
-        UpdateState::Failed
-      };
-      self.set(given_up, Some(error));
+      self.set(given_up(&error), Some(error));
       return (false, Ok(()));
     }
     let failures = attempt.map_or(0, |a| a.failures);
@@ -390,6 +385,7 @@ impl Updater {
       Err(Fetch::Call(e @ CallError::Retry(Failure::Auth | Failure::RateLimited(_)))) => {
         return (false, Err(e));
       }
+      Err(Fetch::Call(e @ CallError::Refused(_))) => Some(("4xx", Err(e))),
       Err(Fetch::Call(e)) => Some((client.last_failure().unwrap_or("network"), Err(e))),
       Err(Fetch::Disk) => Some(("disk", Ok(()))),
     };
@@ -521,12 +517,7 @@ impl Updater {
     self.pending = None;
     self.checkin_due = false;
     self.cleanup_due = true;
-    let given_up = if code == "rolled_back" {
-      UpdateState::RolledBack
-    } else {
-      UpdateState::Failed
-    };
-    self.set(given_up, Some(code.to_string()));
+    self.set(given_up(code), Some(code.to_string()));
   }
 
   /// Called once the state file is saved: removes what a settled install leaves. The request
@@ -569,6 +560,15 @@ impl Write for Hashing {
 
   fn flush(&mut self) -> std::io::Result<()> {
     self.file.flush()
+  }
+}
+
+/// The state of a target given up with `code`.
+fn given_up(code: &str) -> UpdateState {
+  if code == "rolled_back" {
+    UpdateState::RolledBack
+  } else {
+    UpdateState::Failed
   }
 }
 

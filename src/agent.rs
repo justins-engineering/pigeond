@@ -60,7 +60,7 @@ pub fn report_version(shadow: &Shadow, firmware_done: bool) -> i32 {
   if shadow.current_version < shadow.target_version {
     return shadow.current_version;
   }
-  shadow.target_version.saturating_sub(1).min(0)
+  0
 }
 
 /// The apply rule. The shadow decides: a `target_version` that differs from `current_version`

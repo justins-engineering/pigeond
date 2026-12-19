@@ -722,3 +722,27 @@ fn an_install_cut_off_by_a_reboot_is_given_up() {
   assert_eq!(m["update_state"], "failed");
   assert_eq!(m["update_error"], "install_interrupted");
 }
+
+#[test]
+fn a_refused_download_is_named_4xx() {
+  let dir = scratch("update-404");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  // No image stored: the firmware route answers 404.
+  dovecote.pigeon.lock().unwrap().image.clear();
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  for _ in 0..4 {
+    clock.tick(&mut agent);
+  }
+  let p = dovecote.pigeon.lock().unwrap();
+  let posts = p.requests_to("POST", TELEMETRY);
+  let batch: serde_json::Value = serde_json::from_slice(&posts.last().unwrap().body).unwrap();
+  let errors: Vec<&str> = batch["reports"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|r| r["metrics"]["update_error"].as_str())
+    .collect();
+  assert_eq!(errors, ["4xx", "4xx", "download", "download"]);
+}
