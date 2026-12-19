@@ -256,15 +256,11 @@ impl Updater {
       self.set(UpdateState::Installing, None);
       return false;
     }
+    // No result: a reboot the installer did not cause. The boot unit has removed the request,
+    // so nothing will install it.
     match result {
       Some(Ok(())) => self.fail(state, &pending, "rolled_back"),
       Some(Err(e)) => self.fail(state, &pending, &install_error(&e)),
-      None if requested => {
-        // Requested before a reboot the installer did not cause; it runs at boot.
-        self.pending = Some(pending);
-        self.set(UpdateState::Installing, None);
-        return false;
-      }
       None => self.fail(state, &pending, "install_interrupted"),
     }
     true

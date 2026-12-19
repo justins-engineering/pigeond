@@ -699,3 +699,26 @@ fn a_late_check_in_then_a_fallback_is_a_rollback() {
   assert_eq!(downloads(&dovecote), 3);
   assert!(dir.join("data").join("install-request").exists());
 }
+
+#[test]
+fn an_install_cut_off_by_a_reboot_is_given_up() {
+  let dir = scratch("update-interrupted");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+
+  // A reboot the installer did not cause. The boot unit removes a request left from before it,
+  // so pigeond gives the install up whether or not the request is still there.
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  let data = dir.join("data");
+  assert!(!data.join("pending").exists());
+  assert!(!data.join("bundle.raucb").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install_interrupted");
+}
