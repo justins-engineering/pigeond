@@ -211,9 +211,23 @@ impl Updater {
       self.pending = None;
       return false;
     };
+    // The request before the result: the installer writes the result before it removes the
+    // request, so seeing neither means no request was written.
+    let requested = self.dir.join(REQUEST).exists();
     let result = self.read_result();
     if pending.boot_id == boot_id {
       match result {
+        None if !requested => {
+          // Cut off between writing pending and the request: start the target over.
+          log::warn(&log::line(&[
+            "firmware ",
+            &pending.firmware.version,
+            " was never requested, starting over",
+          ]));
+          let _ = std::fs::remove_file(self.dir.join(PENDING));
+          self.pending = None;
+          return false;
+        }
         None => self.set(UpdateState::Installing, None),
         Some(Ok(())) => {
           if self.state != UpdateState::AwaitingReboot {
@@ -245,7 +259,7 @@ impl Updater {
     match result {
       Some(Ok(())) => self.fail(state, &pending, "rolled_back"),
       Some(Err(e)) => self.fail(state, &pending, &install_error(&e)),
-      None if self.dir.join(REQUEST).exists() => {
+      None if requested => {
         // Requested before a reboot the installer did not cause; it runs at boot.
         self.pending = Some(pending);
         self.set(UpdateState::Installing, None);

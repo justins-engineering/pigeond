@@ -633,3 +633,24 @@ fn an_old_install_result_does_not_settle_a_new_request() {
   clock.tick(&mut agent);
   assert_eq!(metrics(&dovecote)["update_state"], "awaiting_reboot");
 }
+
+#[test]
+fn a_request_cut_off_before_it_was_written_starts_the_target_over() {
+  let dir = scratch("update-no-request");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  // A restart between writing pending and writing the request, in the same boot.
+  std::fs::remove_file(dir.join("data").join("install-request")).unwrap();
+
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 2);
+  assert!(dir.join("data").join("install-request").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+  install(&dir, true);
+  clock.tick(&mut agent);
+  assert_eq!(metrics(&dovecote)["update_state"], "awaiting_reboot");
+}

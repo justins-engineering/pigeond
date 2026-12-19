@@ -123,6 +123,10 @@ state file moves there too unless `state_file` names another place.
    records the bundle as the slot's. Without it the gate reboots and the bootloader goes back.
    The same slot after an install that went through is a rollback.
 
+pigeond saves the outcome to its state file before it removes `pending`, so a power cut in
+between settles the install again rather than losing it. A restart between writing `pending`
+and the request starts the target over.
+
 `current_version` reaches `target_version` only once the target's firmware runs, or when the
 target names none; until then it stays at the backend's copy below the target, or 0 when that
 copy already claims it, so the dashboard reads "Behind". Table applies go ahead meanwhile.
