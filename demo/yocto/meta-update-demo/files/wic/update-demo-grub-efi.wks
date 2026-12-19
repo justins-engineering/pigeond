@@ -1,0 +1,19 @@
+# The community layer's qemux86-grub-efi.wks with larger root slots and data partition.
+# core-image-minimal with RAUC and all kernel modules fills 169M of a 200M slot, too little room
+# for the update agent; 320M leaves about 130M. The example's 100M data partition does not hold
+# a downloaded bundle (about 59 MiB) beside the agent's state; 256M holds two with room to spare.
+#
+# * EFI boot partition, plus a shadow copy region for atomic bootloader updates
+# * GRUB environment partition
+# * rescue partition
+# * root file system slots A and B
+# * shared data partition
+
+bootloader --ptable gpt
+part --fixed-size 50M --source rawcopy --sourceparams="file=efi-boot.vfat" --fstype=vfat --ondisk sda --label boot --active --align 4096
+part --fixed-size 50M --ondisk sda --align 4096 --no-table
+part --fixed-size 10M --source rawcopy --sourceparams="file=grubenv.vfat" --fstype=vfat --ondisk sda --label grubenv --align 1024
+part /rescue --source rootfs --ondisk sda --fstype=ext4 --label rescue --align 1024
+part / --source rootfs --ondisk sda --fstype=ext4 --label root_a --fixed-size=320M --align 4096
+part / --source empty --ondisk sda --fstype=ext4 --label root_b --fixed-size=320M --align 4096
+part /data --fixed-size 256M --ondisk sda --fstype=ext4 --label data --align 4096
