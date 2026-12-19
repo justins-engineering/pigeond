@@ -124,7 +124,8 @@ C code; the armv7 build links with the toolchain's own `rust-lld`. About 1.8 MB 
 - `serde`, `serde_json`: the wire shapes and the state file.
 - `ureq` with `rustls` (ring, bundled webpki roots): blocking HTTPS with no async runtime, no
   OpenSSL and no dependence on the image's CA store. The roots are frozen into the binary until a
-  new one ships.
+  new one ships. Held at 3.5 in `Cargo.toml`: 3.6 puts aws-lc-rs behind the same feature, which
+  does not cross-build for armv7 with `scripts/build-static.sh`.
 
 Everything else is `std`: the config file is a flat TOML subset parsed by hand, and Redis is
 spoken over a hand-written RESP2 client, because the `redis` crate needs Rust 1.88 and enables
