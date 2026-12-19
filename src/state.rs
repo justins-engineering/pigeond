@@ -38,7 +38,8 @@ pub struct State {
   /// so a device back on the other slot does not claim it.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub firmware: Option<SlotFirmware>,
-  /// The firmware target last tried, so a failed one is not tried again.
+  /// The firmware target last tried, so a failed one is not tried again. Kept after a check-in,
+  /// so a fall back to the other slot afterwards is read as a rollback of it.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub firmware_attempt: Option<FirmwareAttempt>,
 }

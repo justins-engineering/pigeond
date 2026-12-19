@@ -121,7 +121,9 @@ state file moves there too unless `state_file` names another place.
    `from_slot`: once a poll and a report both get through, pigeond creates
    `/run/pigeond/checked-in`, which a root gate unit waits on before marking the slot good, and
    records the bundle as the slot's. Without it the gate reboots and the bootloader goes back.
-   The same slot after an install that went through is a rollback.
+   The same slot after an install that went through is a rollback. So is a slot that checked
+   in and was left anyway (the check-in came after the gate's deadline): the slot booted then
+   reports its firmware as unknown.
 
 pigeond saves the outcome to its state file before it removes `pending`, so a power cut in
 between settles the install again rather than losing it. A restart between writing `pending`

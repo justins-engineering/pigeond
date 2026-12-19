@@ -209,7 +209,7 @@ impl Updater {
     };
     let Some(pending) = pending else {
       self.pending = None;
-      return false;
+      return self.fell_back(state);
     };
     // The request before the result: the installer writes the result before it removes the
     // request, so seeing neither means no request was written.
@@ -270,6 +270,25 @@ impl Updater {
     true
   }
 
+  /// A slot checked in and then the other one booted: the check-in came after the gate's
+  /// deadline, or the slot failed later, and the bootloader went back. The target that checked
+  /// in is rolled back, and what the booted slot runs is no longer known.
+  fn fell_back(&mut self, state: &mut State) -> bool {
+    let Some(slot) = self.slot.as_deref() else {
+      return false;
+    };
+    let (Some(other), Some(attempt)) = (&state.firmware, &state.firmware_attempt) else {
+      return false;
+    };
+    if other.slot == slot || attempt.sha256 != other.firmware.sha256 || attempt.error.is_some() {
+      return false;
+    }
+    let pending = pending_for(&other.firmware, attempt.target_version, &other.slot, "");
+    state.firmware = None;
+    self.fail(state, &pending, "rolled_back");
+    true
+  }
+
   /// After a poll and a report under a new slot: tells the gate unit the slot is good and
   /// records what it runs. Returns whether `state` changed.
   pub fn check_in(&mut self, state: &mut State) -> bool {
@@ -293,11 +312,18 @@ impl Updater {
       &slot,
       ", checked in",
     ]));
+    // The attempt stays beside the slot's firmware, so a fall back after the check-in is read
+    // as a rollback of this target rather than as firmware to fetch again.
+    state.firmware_attempt = Some(FirmwareAttempt {
+      sha256: pending.firmware.sha256.clone(),
+      target_version: pending.target_version,
+      failures: 0,
+      error: None,
+    });
     state.firmware = Some(SlotFirmware {
       slot,
       firmware: pending.firmware,
     });
-    state.firmware_attempt = None;
     self.cleanup_due = true;
     self.set(UpdateState::Confirmed, None);
     true
@@ -480,7 +506,7 @@ impl Updater {
       log::warn(&log::line(&[
         "firmware ",
         &pending.firmware.version,
-        " did not check in, the bootloader went back: rolled back",
+        " rolled back: the bootloader went back to the other slot",
       ]));
     } else {
       log::warn(&log::line(&[

@@ -654,3 +654,48 @@ fn a_request_cut_off_before_it_was_written_starts_the_target_over() {
   clock.tick(&mut agent);
   assert_eq!(metrics(&dovecote)["update_state"], "awaiting_reboot");
 }
+
+#[test]
+fn a_late_check_in_then_a_fallback_is_a_rollback() {
+  let dir = scratch("update-late-checkin");
+  let dovecote = MockDovecote::start(TOKEN);
+  on_1_1(&dir, &dovecote);
+  let broken = image("1.2");
+  target(&dovecote, "1.2", &broken, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-3", "B").tick(Instant::now());
+  install(&dir, true);
+
+  // 1.2 checks in after the gate's deadline: the gate reboots anyway and the bootloader goes
+  // back to B.
+  update_agent(&dir, &dovecote, noop(), "boot-4", "A").tick(Instant::now());
+  assert!(dir.join("run").join("checked-in").exists());
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-5", "B");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 2, "1.2 is not fetched again");
+  assert!(!dir.join("data").join("install-request").exists());
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert!(
+    current_version < target_version,
+    "the dashboard reads Behind"
+  );
+  assert!(current.get("firmware").is_none(), "1.2 is not claimed");
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "unknown");
+  assert_eq!(m["fw_slot"], "B");
+  assert_eq!(m["update_state"], "rolled_back");
+  assert_eq!(m["update_error"], "rolled_back");
+
+  // The dashboard's re-push still reopens it.
+  target(
+    &dovecote,
+    "1.2",
+    &broken,
+    serde_json::json!({"firmware_repush": 1}),
+  );
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 3);
+  assert!(dir.join("data").join("install-request").exists());
+}
