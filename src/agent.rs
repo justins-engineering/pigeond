@@ -655,6 +655,10 @@ impl Agent {
         "cannot write state file: ",
         &e.kind().to_string(),
       ]));
+      return;
+    }
+    if let Some(update) = self.update.as_mut() {
+      update.saved();
     }
   }
 }

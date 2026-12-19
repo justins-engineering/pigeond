@@ -530,3 +530,79 @@ fn a_target_with_no_firmware_applies_as_before() {
   assert_eq!(m["fw_version"], "unknown");
   assert!(!dir.join("data").join("install-request").exists());
 }
+
+/// Makes the state file unwritable for a while: its temporary name is taken by a directory.
+fn block_saves(dir: &Path) -> std::path::PathBuf {
+  let blocker = dir.join("data").join("state.json.tmp");
+  std::fs::create_dir_all(&blocker).unwrap();
+  blocker
+}
+
+#[test]
+fn a_rollback_whose_save_fails_is_settled_again_not_retried() {
+  let dir = scratch("update-rollback-unsaved");
+  let dovecote = MockDovecote::start(TOKEN);
+  on_1_1(&dir, &dovecote);
+  let broken = image("1.2");
+  target(&dovecote, "1.2", &broken, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-3", "B").tick(Instant::now());
+  install(&dir, true);
+
+  // Back on B after 1.2 never checked in, and the state file cannot be written this boot.
+  let blocker = block_saves(&dir);
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("GET", "/shadow", 503, None);
+  update_agent(&dir, &dovecote, noop(), "boot-5", "B").tick(Instant::now());
+  assert!(
+    dir.join("data").join("pending").exists(),
+    "kept until the rollback is saved"
+  );
+  std::fs::remove_dir(&blocker).unwrap();
+
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-6", "B");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 2, "1.2 is not fetched again");
+  let data = dir.join("data");
+  assert!(!data.join("install-request").exists());
+  assert!(!data.join("pending").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "rolled_back");
+}
+
+#[test]
+fn a_check_in_whose_save_fails_is_settled_again_not_installed_twice() {
+  let dir = scratch("update-checkin-unsaved");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  let blocker = block_saves(&dir);
+  update_agent(&dir, &dovecote, noop(), "boot-2", "B").tick(Instant::now());
+  assert!(dir.join("run").join("checked-in").exists());
+  assert!(
+    dir.join("data").join("pending").exists(),
+    "kept until the check-in is saved"
+  );
+  std::fs::remove_dir(&blocker).unwrap();
+
+  // A power cut, and B boots again as the good slot.
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-3", "B");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1, "1.1 is not fetched while it runs");
+  let data = dir.join("data");
+  assert!(!data.join("install-request").exists());
+  assert!(!data.join("pending").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "1.1");
+  assert_eq!(m["update_state"], "confirmed");
+  let (target_version, current_version, _) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+}

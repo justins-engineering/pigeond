@@ -143,6 +143,9 @@ pub struct Updater {
   pending: Option<Pending>,
   /// The new slot booted: check in once a poll and a report get through.
   checkin_due: bool,
+  /// An install was settled: its files go once the state that records it is saved, so a power
+  /// cut or a failed save in between leaves `pending` to settle it again.
+  cleanup_due: bool,
   state: UpdateState,
   error: Option<String>,
 }
@@ -161,6 +164,7 @@ impl Updater {
       slot,
       pending: None,
       checkin_due: false,
+      cleanup_due: false,
       state: UpdateState::Idle,
       error: None,
     }
@@ -280,7 +284,7 @@ impl Updater {
       firmware: pending.firmware,
     });
     state.firmware_attempt = None;
-    self.clean_up();
+    self.cleanup_due = true;
     self.set(UpdateState::Confirmed, None);
     true
   }
@@ -296,7 +300,9 @@ impl Updater {
     state: &mut State,
     boot_id: &str,
   ) -> (bool, Result<(), CallError>) {
-    if self.pending.is_some() {
+    // Until the last install's outcome is saved its files stay, and a new request would be
+    // removed with them.
+    if self.pending.is_some() || self.cleanup_due {
       return (false, Ok(()));
     }
     let attempt = state
@@ -471,7 +477,7 @@ impl Updater {
     });
     self.pending = None;
     self.checkin_due = false;
-    self.clean_up();
+    self.cleanup_due = true;
     let given_up = if code == "rolled_back" {
       UpdateState::RolledBack
     } else {
@@ -480,8 +486,13 @@ impl Updater {
     self.set(given_up, Some(code.to_string()));
   }
 
-  /// Removes what an install leaves. The request belongs to the installer, which removes it.
-  fn clean_up(&self) {
+  /// Called once the state file is saved: removes what a settled install leaves. The request
+  /// belongs to the installer, which removes it.
+  pub fn saved(&mut self) {
+    if !self.cleanup_due {
+      return;
+    }
+    self.cleanup_due = false;
     for name in [PENDING, RESULT, BUNDLE, BUNDLE_PART] {
       let _ = std::fs::remove_file(self.dir.join(name));
     }
