@@ -428,7 +428,14 @@ impl Updater {
   }
 
   /// The pending record first, so a request is never seen without the record that settles it.
+  /// An old result goes before it, or it would settle the new request before the installer
+  /// runs; the directory sync in `write_atomic` makes the removal last too.
   fn request(&self, pending: &Pending) -> std::io::Result<()> {
+    if let Err(e) = std::fs::remove_file(self.dir.join(RESULT)) {
+      if e.kind() != std::io::ErrorKind::NotFound {
+        return Err(e);
+      }
+    }
     let bytes = serde_json::to_vec(pending).map_err(std::io::Error::other)?;
     write_atomic(&self.dir.join(PENDING), &bytes)?;
     let bundle = self.dir.join(BUNDLE);

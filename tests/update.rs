@@ -606,3 +606,30 @@ fn a_check_in_whose_save_fails_is_settled_again_not_installed_twice() {
   let (target_version, current_version, _) = shadow(&dovecote);
   assert_eq!(current_version, target_version);
 }
+
+#[test]
+fn an_old_install_result_does_not_settle_a_new_request() {
+  let dir = scratch("update-old-result");
+  std::fs::create_dir_all(dir.join("data")).unwrap();
+  std::fs::write(
+    dir.join("data").join("install-result"),
+    r#"{"ok":false,"error":"old"}"#,
+  )
+  .unwrap();
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  let data = dir.join("data");
+  assert!(!data.join("install-result").exists());
+  assert!(data.join("install-request").exists());
+  assert_eq!(std::fs::read(data.join("bundle.raucb")).unwrap(), bytes);
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+
+  install(&dir, true);
+  clock.tick(&mut agent);
+  assert_eq!(metrics(&dovecote)["update_state"], "awaiting_reboot");
+}

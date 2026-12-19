@@ -112,9 +112,9 @@ state file moves there too unless `state_file` names another place.
    fetched whole with one `GET <endpoint>/firmware` (no `Range`, so the per-request limit never
    applies) into `bundle.raucb.part`, streamed to disk with a size cap from the target and a
    timeout that allows 16 KiB/s. A wrong size or sha256 gives the target up.
-2. The checked image is renamed `bundle.raucb`. pigeond writes its own record, `pending`
-   (`sha256`, `version`, `size`, `target_version`, `from_slot`, `boot_id`), then
-   `install-request` (`{"version","size","sha256","path"}`).
+2. The checked image is renamed `bundle.raucb`. pigeond removes any old `install-result`,
+   writes its own record, `pending` (`sha256`, `version`, `size`, `target_version`,
+   `from_slot`, `boot_id`), then `install-request` (`{"version","size","sha256","path"}`).
 3. The installer unit runs the install, writes `install-result` (`{"ok":true}` or
    `{"ok":false,"error":"..."}`), removes the request and reboots on success.
 4. After the boot, `rauc.slot` on `/proc/cmdline` tells which slot runs. The other slot than
