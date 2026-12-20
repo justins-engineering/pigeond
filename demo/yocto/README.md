@@ -89,15 +89,28 @@ Bundles carry the root file system only. The EFI partition holds GRUB and its co
 demo version changes, so an update never rewrites the bootloader.
 
 1. Start PidgeIoT's local dev stack with dovecote on `127.0.0.1:8787` and an upload cap above
-   the bundle size (production takes 2 MiB, so this needs a dev branch that raises it). Create a
-   pigeon with board `qemux86-64`. Write its guest endpoint,
-   `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as `GUEST_ENDPOINT=...` in one file and
-   its device token alone in another, both 0600.
+   the bundle size. Production takes 2 MiB; the PidgeIoT repository's `linux-bundle-cap` branch
+   raises it to 64 MiB for the dev stack only. The demo's dev stack scripts, kept with the
+   demo's notes rather than in this repository, bring it up on loopback from a checkout of that
+   branch (`WORKTREE=<checkout>`) and seed it:
+
+   ```bash
+   NO_DASHBOARD=1 ./up.sh      # Postgres, Kratos and dovecote under wrangler dev
+   python3 -I devstack.py seed  # a dev user, a flock and a pigeon with board qemux86-64
+   ```
+
+   The seed step writes the pigeon's guest endpoint,
+   `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as `GUEST_ENDPOINT=...` to
+   `~/.cache/linux-update-demo/devstack/device.env` and its device token alone to
+   `device-token` beside it, both 0600, which `provision.sh` takes by default.
+   `devstack.py upload FILE VERSION` and `devstack.py assign VERSION` do steps 4 and 5 without
+   the dashboard, and `./down.sh --purge` stops the stack and empties its data.
 2. Boot a fresh factory disk: `./run-qemu.sh --fresh`.
 3. Provision it over the SSH forward. Neither the endpoint nor the token is printed:
 
    ```bash
-   ./provision.sh ENV_FILE TOKEN_FILE
+   ./provision.sh                        # the seeded pigeon
+   ./provision.sh ENV_FILE TOKEN_FILE    # or another one
    ```
 
    pigeond starts once the token lands, and its telemetry reads `fw_version` `unknown` a few
