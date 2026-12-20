@@ -84,23 +84,28 @@ sends the device back to 1.1.
 Bundles carry the root file system only. The EFI partition holds GRUB and its config, which no
 demo version changes, so an update never rewrites the bootloader.
 
-1. Start the dev stack and seed its pigeon (`platform/up.sh`, `devstack.py seed`).
+1. Start PidgeIoT's local dev stack with dovecote on `127.0.0.1:8787` and an upload cap above
+   the bundle size (production takes 2 MiB, so this needs a dev branch that raises it). Create a
+   pigeon with board `qemux86-64`. Write its guest endpoint,
+   `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as `GUEST_ENDPOINT=...` in one file and
+   its device token alone in another, both 0600.
 2. Boot a fresh factory disk: `./run-qemu.sh --fresh`.
-3. Provision it with the seeded pigeon's endpoint and token. Neither is printed:
+3. Provision it over the SSH forward. Neither the endpoint nor the token is printed:
 
    ```bash
-   ./provision.sh
+   ./provision.sh ENV_FILE TOKEN_FILE
    ```
 
-   pigeond starts once the token lands and the dashboard shows the device on `fw_version`
-   `unknown`.
+   pigeond starts once the token lands, and its telemetry reads `fw_version` `unknown` a few
+   seconds later.
 4. Upload `out/1.1/qemu-demo-bundle-qemux86-64.raucb` as version 1.1 for board `qemux86-64` and
    assign it. pigeond downloads it, the installer installs it to the other slot and reboots,
    pigeond checks in and the gate keeps the slot. The shadow reads `current_version` equal to
-   `target_version`, with `current_config.firmware` naming 1.1.
+   `target_version`, with `current_config.firmware` naming 1.1. About 25 s from the assign.
 5. Upload and assign `out/1.2/...` as 1.2. The device installs it, boots it, nothing checks in,
    and after the gate's wait it is back on 1.1. `current_version` stays below the target and
-   telemetry reads `update_state` `rolled_back`; 1.2 is not tried again under that target.
+   telemetry reads `update_state` `rolled_back`; 1.2 is not tried again under that target. About
+   2 minutes from the assign, 90 s of it the gate's wait.
 
 ## Update by hand
 
