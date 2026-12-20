@@ -6,20 +6,27 @@ set -u
 
 dir=/data/pigeond
 rec=/data/update
+# The device's endpoint and token. systemd reads the token as root for LoadCredential=, so it
+# lives where pigeond cannot put a link: pigeond may read the folder, never change it.
+id=/data/identity
 
 log() {
   echo "$*"
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) boot: $*" >>"$rec/history"
 }
 
-# Both folders are names in /data, which only root can change, so these never act through
-# something pigeond made.
-mkdir -p "$rec" "$dir"
-chmod 0700 "$rec" "$dir"
-chown pigeond:pigeond "$dir"
+# The folders are names in /data, which only root can change, so these never act through
+# something pigeond made. Without them the installer's path unit, which needs this unit, stays
+# down.
+if ! mkdir -p "$rec" "$dir" "$id" ||
+  ! chmod 0700 "$rec" "$dir" || ! chown pigeond:pigeond "$dir" ||
+  ! chmod 0750 "$id" || ! chown root:pigeond "$id"; then
+  echo "could not set up the folders on /data"
+  exit 1
+fi
 
-# What a cut-off install leaves in root's own folder.
-rm -f "$rec/bundle.raucb" "$rec/request" "$rec/install-result"
+# What a cut-off install or gate leaves in root's own folder.
+rm -f "$rec/bundle.raucb" "$rec/request" "$rec/install-result" "$rec/trial.tmp" "$rec/good.tmp"
 if [ -e "$rec/installing" ]; then
   log "install of $(cat "$rec/installing") was cut off by a reboot: failed"
   rm -f "$rec/installing"

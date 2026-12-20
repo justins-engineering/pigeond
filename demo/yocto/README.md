@@ -66,20 +66,23 @@ The image runs [pigeond](../../README.md) unprivileged with root units beside it
   `/data/pigeond/install-request`. It installs `/data/pigeond/bundle.raucb` with RAUC, whatever
   the request names, writes `install-result` and reboots. RAUC's signature check against the
   demo CA is what allows an install. It takes a request only on a slot the gate has marked good
-  in this boot, with no slot on trial, and refuses any other as `not_settled`. pigeond may put
-  anything at a name in its folder, so the installer never opens or writes a file there by path:
-  it moves the bundle into its own folder and refuses it unless it is a regular file pigeond
-  made, and hands the result over by rename.
+  in this boot and root's record names good, with no slot on trial, and refuses any other as
+  `not_settled`. pigeond may put anything at a name in its folder, so the installer never opens
+  or writes a file there by path: it moves the bundle into its own folder and refuses it unless
+  it is a regular file pigeond made, and hands the result over by rename.
 - `update-demo-gate.service` keeps the booted slot or sends the device back. A slot root has seen
   pass is marked good at once on every boot, with or without a network. Any other slot waits
   90 s (`GATE_WAIT_SECS`) for pigeond to check in from it; without that, the gate reboots and
-  GRUB returns to the slot it came from, which the gate then marks good and the other bad.
+  GRUB returns to the slot it came from, which the gate then marks good and the other bad. A
+  slot that checks in but cannot be recorded good, as when pigeond has filled `/data`, is marked
+  bad and left the same way.
 - `update-demo-boot.service` removes a request left from before a boot, so an install a power
-  cut stopped is never run twice.
+  cut stopped is never run twice, and makes the folders on `/data`.
 
 Root keeps its record in `/data/update/` (`good`, `trial`, `history`). pigeond's endpoint and
-token are put on `/data/pigeond/` at provisioning, never into an image or bundle, so one image
-serves every device. pigeond polls every 5 s.
+token are put in `/data/identity/` at provisioning, never into an image or bundle, so one image
+serves every device. Only root can change that folder; pigeond reads it and owns only
+`/data/pigeond/`. pigeond polls every 5 s.
 
 Bundle 1.2 is broken on purpose, in the plainest way: its pigeond unit has a start step that
 always fails (`update-demo-broken.conf`), so pigeond never starts, never checks in, and the gate
@@ -90,21 +93,28 @@ demo version changes, so an update never rewrites the bootloader.
 
 1. Start PidgeIoT's local dev stack with dovecote on `127.0.0.1:8787` and an upload cap above
    the bundle size. Production takes 2 MiB; the PidgeIoT repository's `linux-bundle-cap` branch
-   raises it to 64 MiB for the dev stack only. The demo's dev stack scripts, kept with the
-   demo's notes rather than in this repository, bring it up on loopback from a checkout of that
-   branch (`WORKTREE=<checkout>`) and seed it:
+   raises it to 64 MiB for the dev stack only. The scripts that bring it up are not part of this
+   repository. Whatever brings it up must:
+
+   - run Postgres, Kratos and dovecote from a checkout of that branch, on loopback only, with
+     dovecote on `127.0.0.1:8787`;
+   - make a dev user, a flock and a pigeon with board `qemux86-64`;
+   - write the pigeon's guest endpoint, `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as
+     `GUEST_ENDPOINT=...` to `~/.cache/linux-update-demo/devstack/device.env`, and its device
+     token alone to `device-token` beside it, both 0600, which `provision.sh` takes by default;
+   - let steps 4 and 5 upload a bundle as a firmware version for that board and assign it to
+     the pigeon, from the dashboard or a script.
+
+   The demo's own scripts do it this way, from a checkout of the branch
+   (`WORKTREE=<checkout>`):
 
    ```bash
-   NO_DASHBOARD=1 ./up.sh      # Postgres, Kratos and dovecote under wrangler dev
-   python3 -I devstack.py seed  # a dev user, a flock and a pigeon with board qemux86-64
+   NO_DASHBOARD=1 ./up.sh                   # Postgres, Kratos and dovecote under wrangler dev
+   python3 -I devstack.py seed              # the user, flock and pigeon, and the two files
+   python3 -I devstack.py upload FILE VERSION
+   python3 -I devstack.py assign VERSION
+   ./down.sh --purge                        # stop the stack and empty its data
    ```
-
-   The seed step writes the pigeon's guest endpoint,
-   `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as `GUEST_ENDPOINT=...` to
-   `~/.cache/linux-update-demo/devstack/device.env` and its device token alone to
-   `device-token` beside it, both 0600, which `provision.sh` takes by default.
-   `devstack.py upload FILE VERSION` and `devstack.py assign VERSION` do steps 4 and 5 without
-   the dashboard, and `./down.sh --purge` stops the stack and empties its data.
 2. Boot a fresh factory disk: `./run-qemu.sh --fresh`.
 3. Provision it over the SSH forward. Neither the endpoint nor the token is printed:
 
@@ -126,13 +136,14 @@ demo version changes, so an update never rewrites the bootloader.
 
 ## Update by hand
 
-With no dev stack, ask the installer as pigeond would, from a slot that has passed. Once the
-device has rebooted into the other slot, check in for it within the gate's 90 s, or let the wait
-run out to see it go back:
+With no dev stack, ask the installer as pigeond would, from a slot that has passed: the bundle
+first, then the request by rename, so the installer never sees half of it. Once the device has
+rebooted into the other slot, check in for it within the gate's 90 s, or let the wait run out to
+see it go back:
 
 ```bash
 ./ssh.sh "su -s /bin/sh pigeond -c 'cat > /data/pigeond/bundle.raucb'" < ~/.cache/linux-update-demo/yocto/out/1.1/qemu-demo-bundle-qemux86-64.raucb
-./ssh.sh "echo '{\"version\":\"1.1\"}' | su -s /bin/sh pigeond -c 'cat > /data/pigeond/install-request'"
+./ssh.sh "echo '{\"version\":\"1.1\"}' | su -s /bin/sh pigeond -c 'cat > /data/pigeond/r.tmp && mv /data/pigeond/r.tmp /data/pigeond/install-request'"
 ./ssh.sh 'mkdir -p /run/pigeond && touch /run/pigeond/checked-in'
 ```
 

@@ -20,12 +20,14 @@ log() {
 }
 
 # pigeond reads the result, so it is world-readable and lands whole. Written in root's folder and
-# renamed over whatever pigeond left at the name.
+# renamed over whatever pigeond left at the name. With no result and no request pigeond starts
+# its target over, so the request goes either way.
 result() {
-  printf '%s\n' "$1" >"$rec/install-result"
-  chmod 0644 "$rec/install-result"
-  if ! mv -f -T "$rec/install-result" "$dir/install-result"; then
-    log "could not hand pigeond the result: install-result is a directory"
+  if printf '%s\n' "$1" >"$rec/install-result" && chmod 0644 "$rec/install-result"; then
+    mv -f -T "$rec/install-result" "$dir/install-result" || log "could not hand pigeond the result"
+  else
+    rm -f "$rec/install-result"
+    log "could not write the result"
   fi
   rm -f "$request"
   sync
@@ -68,11 +70,13 @@ B) other=A ;;
   ;;
 esac
 
-# Only from a slot the gate marked good in this boot, and never while a slot is on trial. RAUC
-# writes the other slot, so the only good slot is never overwritten, and a pigeond on trial,
-# which may be the faulty one, cannot start another install before it has passed.
-if [ "$(cat /run/update-demo/good 2>/dev/null)" != "$booted" ] || [ -e "$rec/trial" ]; then
-  log "refused $version: slot $booted has not passed in this boot, or a slot is on trial"
+# Only from a slot the gate marked good in this boot and root's record names good, and never while
+# a slot is on trial. RAUC writes the other slot, so the slot the record names good is never
+# overwritten, and a pigeond on trial, which may be the faulty one, cannot start another install
+# before it has passed.
+if [ "$(cat /run/update-demo/good 2>/dev/null)" != "$booted" ] ||
+  [ "$(cat "$rec/good" 2>/dev/null)" != "$booted" ] || [ -e "$rec/trial" ]; then
+  log "refused $version: slot $booted is not recorded good in this boot, or a slot is on trial"
   result '{"ok":false,"error":"not_settled"}'
   exit 0
 fi
@@ -81,7 +85,11 @@ fi
 # bundle is here, RAUC reads a file pigeond can no longer replace, and an error it reports can
 # only describe a file pigeond wrote.
 rm -f "$bundle"
-: >"$bundle"
+if ! true >"$bundle"; then
+  log "refused $version: could not stage the bundle in root's folder"
+  result '{"ok":false,"error":"record_failed"}'
+  exit 0
+fi
 if ! mv -f -T "$dir/bundle.raucb" "$bundle" 2>/dev/null || ! pigeond_file "$bundle"; then
   rm -f "$bundle"
   log "refused $version: bundle.raucb is missing or not a regular file pigeond made"
@@ -89,20 +97,35 @@ if ! mv -f -T "$dir/bundle.raucb" "$bundle" 2>/dev/null || ! pigeond_file "$bund
   exit 0
 fi
 
-echo "$version" >"$rec/installing"
+# Both records are written before RAUC runs, while a failure can still refuse cleanly: /data is
+# shared with pigeond and may be full. After the install only a rename is left.
+if ! echo "$version" >"$rec/installing" || ! echo "$other $version" >"$rec/trial.tmp"; then
+  rm -f "$bundle" "$rec/installing" "$rec/trial.tmp"
+  log "refused $version: could not write root's record"
+  result '{"ok":false,"error":"record_failed"}'
+  exit 0
+fi
 sync
 log "installing $version to slot $other"
 if out=$(rauc install "$bundle" 2>&1); then
   rm -f "$bundle"
-  echo "$other $version" >"$rec/trial.tmp"
-  mv "$rec/trial.tmp" "$rec/trial"
+  if ! mv "$rec/trial.tmp" "$rec/trial"; then
+    # The gate knows a trial only from the record, so RAUC goes back to the booted slot.
+    if ! rauc status mark-active booted >/dev/null || ! rauc status mark-bad other >/dev/null; then
+      log "could not put RAUC back on slot $booted"
+    fi
+    rm -f "$rec/trial.tmp" "$rec/installing"
+    log "installed $version to slot $other but could not record the trial, staying on $booted"
+    result '{"ok":false,"error":"record_failed"}'
+    exit 0
+  fi
   rm -f "$rec/installing"
   result '{"ok":true}'
   log "installed $version to slot $other, rebooting"
   systemctl --no-block reboot
   exit 0
 fi
-rm -f "$bundle" "$rec/installing"
+rm -f "$bundle" "$rec/installing" "$rec/trial.tmp"
 # RAUC names the cause on its LastError line, else its last line says what failed. Kept to one
 # line with nothing that breaks the JSON.
 error=$(printf '%s\n' "$out" | sed -n 's/^LastError: //p' | tail -n 1)
