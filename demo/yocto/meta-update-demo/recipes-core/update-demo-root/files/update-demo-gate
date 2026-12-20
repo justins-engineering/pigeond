@@ -17,6 +17,8 @@ log() {
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gate: $*" >>"$rec/history"
 }
 
+# /run starts empty, so the installer, which takes a request only from a slot marked good in
+# this boot, refuses one until this has run.
 mark_good() {
   if ! rauc status mark-good booted >/dev/null; then
     log "could not mark slot $booted good"
@@ -25,6 +27,8 @@ mark_good() {
   echo "$booted" >"$rec/good.tmp"
   mv "$rec/good.tmp" "$rec/good"
   sync
+  [ -d /run/update-demo ] || mkdir -m 0700 /run/update-demo
+  echo "$booted" >/run/update-demo/good
 }
 
 booted=$(sed -n 's/.*rauc\.slot=\([^ ]*\).*/\1/p' /proc/cmdline)
@@ -37,12 +41,16 @@ good=$(cat "$rec/good" 2>/dev/null || true)
 # A factory image, or a slot that already passed.
 if [ -z "$good" ] || [ "$booted" = "$good" ]; then
   mark_good || exit 1
-  if [ -s "$rec/trial" ]; then
+  if [ -e "$rec/trial" ]; then
+    trial_slot=
+    trial_version=
     read -r trial_slot trial_version <"$rec/trial"
-    if [ "$trial_slot" != "$booted" ]; then
+    if [ -n "$trial_slot" ] && [ "$trial_slot" != "$booted" ]; then
       rauc status mark-bad other >/dev/null
       log "rolled back: $trial_version on slot $trial_slot did not check in," \
         "slot $booted marked good"
+    else
+      log "slot $booted marked good, dropped a trial record that named slot '$trial_slot'"
     fi
     rm -f "$rec/trial"
     sync

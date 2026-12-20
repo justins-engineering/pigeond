@@ -12,16 +12,24 @@ log() {
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) boot: $*" >>"$rec/history"
 }
 
+# Both folders are names in /data, which only root can change, so these never act through
+# something pigeond made.
 mkdir -p "$rec" "$dir"
 chmod 0700 "$rec" "$dir"
 chown pigeond:pigeond "$dir"
 
+# What a cut-off install leaves in root's own folder.
+rm -f "$rec/bundle.raucb" "$rec/request" "$rec/install-result"
 if [ -e "$rec/installing" ]; then
   log "install of $(cat "$rec/installing") was cut off by a reboot: failed"
   rm -f "$rec/installing"
 fi
-if [ -e "$dir/install-request" ]; then
-  log "removed an install request left from before the boot"
-  rm -f "$dir/install-request"
+# rm removes the name itself, never what a link points at.
+if [ -e "$dir/install-request" ] || [ -L "$dir/install-request" ]; then
+  if rm -f "$dir/install-request"; then
+    log "removed an install request left from before the boot"
+  else
+    log "could not remove the install request left from before the boot"
+  fi
 fi
 sync

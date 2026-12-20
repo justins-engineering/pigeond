@@ -65,7 +65,11 @@ The image runs [pigeond](../../README.md) unprivileged with root units beside it
 - `update-demo-install.path` runs the installer when pigeond writes
   `/data/pigeond/install-request`. It installs `/data/pigeond/bundle.raucb` with RAUC, whatever
   the request names, writes `install-result` and reboots. RAUC's signature check against the
-  demo CA is what allows an install.
+  demo CA is what allows an install. It takes a request only on a slot the gate has marked good
+  in this boot, with no slot on trial, and refuses any other as `not_settled`. pigeond may put
+  anything at a name in its folder, so the installer never opens or writes a file there by path:
+  it moves the bundle into its own folder and refuses it unless it is a regular file pigeond
+  made, and hands the result over by rename.
 - `update-demo-gate.service` keeps the booted slot or sends the device back. A slot root has seen
   pass is marked good at once on every boot, with or without a network. Any other slot waits
   90 s (`GATE_WAIT_SECS`) for pigeond to check in from it; without that, the gate reboots and
@@ -109,11 +113,12 @@ demo version changes, so an update never rewrites the bootloader.
 
 ## Update by hand
 
-With no dev stack, ask the installer as pigeond would. Once the device has rebooted into the
-other slot, check in for it within the gate's 90 s, or let the wait run out to see it go back:
+With no dev stack, ask the installer as pigeond would, from a slot that has passed. Once the
+device has rebooted into the other slot, check in for it within the gate's 90 s, or let the wait
+run out to see it go back:
 
 ```bash
-./ssh.sh 'cat > /data/pigeond/bundle.raucb' < ~/.cache/linux-update-demo/yocto/out/1.1/qemu-demo-bundle-qemux86-64.raucb
+./ssh.sh "su -s /bin/sh pigeond -c 'cat > /data/pigeond/bundle.raucb'" < ~/.cache/linux-update-demo/yocto/out/1.1/qemu-demo-bundle-qemux86-64.raucb
 ./ssh.sh "echo '{\"version\":\"1.1\"}' | su -s /bin/sh pigeond -c 'cat > /data/pigeond/install-request'"
 ./ssh.sh 'mkdir -p /run/pigeond && touch /run/pigeond/checked-in'
 ```
