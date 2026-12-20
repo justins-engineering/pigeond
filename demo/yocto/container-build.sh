@@ -8,11 +8,13 @@ src=${DEMO_SRC:?}
 top=$cache/yocto
 layers=$top/layers
 build=$top/build
+repo=$(cd "$src/../.." && pwd)
+version=${DEMO_VERSION:-1.0}
 
 exec >>"${DEMO_LOG:?}" 2>&1
 trap 'echo $? >"${DEMO_MARKER:?}"' EXIT
 
-echo "Build started $(date -u +%Y-%m-%dT%H:%M:%SZ): $*"
+echo "Build started $(date -u +%Y-%m-%dT%H:%M:%SZ), version $version: $*"
 
 mkdir -p "$layers" "$build/conf"
 while read -r name url commit; do
@@ -37,6 +39,7 @@ BBLAYERS = " \\
   $layers/openembedded-core/meta \\
   $layers/meta-rauc \\
   $layers/meta-rauc-community/meta-rauc-qemux86 \\
+  $repo/meta-pidgeond \\
   $src/meta-update-demo \\
 "
 CONF
@@ -50,6 +53,8 @@ DEMO_SSH_DIR = "$cache/ssh"
 RAUC_KEY_FILE = "$cache/demo-ca/signer.key.pem"
 RAUC_CERT_FILE = "$cache/demo-ca/signer.cert.pem"
 RAUC_KEYRING_FILE = "ca.cert.pem"
+DEMO_PIGEOND_DIST = "$cache/p4-pigeond/dist"
+DEMO_VERSION = "$version"
 CONF
 
 cp "$src/conf/local.conf" "$build/conf/local.conf"
@@ -65,4 +70,15 @@ if [ $# -eq 0 ]; then
   set -- core-image-minimal qemu-demo-bundle
 fi
 time bitbake "$@"
+
+# Each version's disk image and bundle are kept, since the next build replaces the deploy links.
+deploy=$build/tmp/deploy/images/qemux86-64
+out=$top/out/$version
+mkdir -p "$out"
+for f in core-image-minimal-qemux86-64.rootfs.wic qemu-demo-bundle-qemux86-64.raucb; do
+  if [ -e "$deploy/$f" ]; then
+    cp --sparse=always "$(readlink -f "$deploy/$f")" "$out/$f"
+  fi
+done
+ls -l "$out"
 echo "Build ended $(date -u +%Y-%m-%dT%H:%M:%SZ)"

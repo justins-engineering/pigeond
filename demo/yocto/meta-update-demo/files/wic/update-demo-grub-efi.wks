@@ -1,7 +1,8 @@
 # The community layer's qemux86-grub-efi.wks with larger root slots and data partition.
-# core-image-minimal with RAUC and all kernel modules fills 169M of a 200M slot, too little room
-# for the update agent; 320M leaves about 130M. The example's 100M data partition does not hold
-# a downloaded bundle (about 59 MiB) beside the agent's state; 256M holds two with room to spare.
+# core-image-minimal with RAUC and all kernel modules filled 169M of the example's 200M slot,
+# too little room for the update agent; 320M leaves room for both even with the modules back.
+# The example's 100M data partition does not hold a downloaded bundle (about 51 MiB) beside the
+# agent's state; 256M holds two with room to spare.
 #
 # * EFI boot partition, plus a shadow copy region for atomic bootloader updates
 # * GRUB environment partition

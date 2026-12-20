@@ -1,0 +1,9 @@
+# Update demo only. The endpoint is the device's own, in /data/pigeond/endpoint.toml, written at
+# provisioning and joined to this file when the service starts.
+
+# No sign software in the demo: every config is accepted and nothing is written.
+apply = "noop"
+update_dir = "/data/pigeond"
+token_file = "/data/pigeond/token"
+# The shortest poll pigeond allows, so a recording waits seconds, not a minute.
+default_interval_secs = 5

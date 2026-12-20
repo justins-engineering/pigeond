@@ -1,0 +1,59 @@
+#!/bin/sh
+# Installs the bundle pigeond downloaded, when it asks. Only the bundle at the fixed path is
+# installed, whatever the request names, and RAUC's signature check against the image's keyring
+# is what allows it: pigeond can ask for an install but cannot choose what runs.
+set -u
+
+dir=/data/pigeond
+rec=/data/update
+request=$dir/install-request
+bundle=$dir/bundle.raucb
+
+log() {
+  echo "$*"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) install: $*" >>"$rec/history"
+}
+
+# pigeond reads the result, so it is world-readable and lands whole.
+result() {
+  printf '%s\n' "$1" >"$dir/install-result.tmp"
+  chmod 0644 "$dir/install-result.tmp"
+  mv "$dir/install-result.tmp" "$dir/install-result"
+  rm -f "$request"
+  sync
+}
+
+[ -e "$request" ] || exit 0
+# For the record only; a version pigeond wrote is kept to plain characters.
+version=$(sed -n 's/.*"version":"\([0-9A-Za-z._-]*\)".*/\1/p' "$request")
+booted=$(sed -n 's/.*rauc\.slot=\([^ ]*\).*/\1/p' /proc/cmdline)
+case $booted in
+A) other=B ;;
+B) other=A ;;
+*)
+  log "no rauc.slot on the kernel command line, not installing"
+  result '{"ok":false,"error":"no_slot"}'
+  exit 0
+  ;;
+esac
+
+echo "$version" >"$rec/installing"
+sync
+log "installing $version to slot $other"
+if out=$(rauc install "$bundle" 2>&1); then
+  echo "$other $version" >"$rec/trial.tmp"
+  mv "$rec/trial.tmp" "$rec/trial"
+  rm -f "$rec/installing"
+  result '{"ok":true}'
+  log "installed $version to slot $other, rebooting"
+  systemctl --no-block reboot
+  exit 0
+fi
+rm -f "$rec/installing"
+# RAUC names the cause on its LastError line, else its last line says what failed. Kept to one
+# line with nothing that breaks the JSON.
+error=$(printf '%s\n' "$out" | sed -n 's/^LastError: //p' | tail -n 1)
+[ -n "$error" ] || error=$(printf '%s\n' "$out" | tail -n 1)
+error=$(printf '%s' "$error" | tr -cd 'A-Za-z0-9 .,:_()/-' | cut -c 1-120)
+log "install of $version failed: $error"
+result "{\"ok\":false,\"error\":\"$error\"}"

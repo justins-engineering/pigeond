@@ -9,6 +9,8 @@ is a local demo image: root logs in only with a demo SSH key, over a port QEMU f
 
 - docker, with the user in the `docker` group
 - `qemu-system-x86_64` with KVM, and OVMF in `/usr/share/edk2/x64` (or set `DEMO_OVMF_DIR`)
+- `socat`, which carries the guest's one connection to the dev stack
+- rustup with the `x86_64-unknown-linux-musl` target, and clang, for `build-pigeond.sh`
 - about 20 GB under `~/.cache/linux-update-demo` (or set `DEMO_CACHE`)
 
 ## Build
@@ -19,49 +21,105 @@ is a local demo image: root logs in only with a demo SSH key, over a port QEMU f
    ./make-keys.sh
    ```
 
-2. Build the image and the bundle. This runs detached in a plain container named
-   `update-demo-yocto` and prints its log and exit marker. The first build takes about 40
-   minutes and fetches about 8 GB.
+2. Build the pigeond the image carries: a static debug build of one commit, because the demo
+   talks plain http to the local dev stack and a release build refuses `--dev`.
 
    ```bash
-   ./build.sh
-   tail -f ~/.cache/linux-update-demo/yocto/logs/build-*.log
-   cat ~/.cache/linux-update-demo/yocto/logs/build-*.exit
+   ./build-pigeond.sh <commit>
    ```
 
-Layers are pinned in `layers.txt`. Output lands in
-`~/.cache/linux-update-demo/yocto/build/tmp/deploy/images/qemux86-64/`: the disk image
-`core-image-minimal-qemux86-64.rootfs.wic` and the bundle `qemu-demo-bundle-qemux86-64.raucb`.
+3. Build each version. This runs detached in a plain container named `update-demo-yocto` and
+   prints its log and exit marker. The first build takes about 40 minutes and fetches about
+   8 GB; each later one about a minute. 1.0 is the factory disk, 1.1 the good bundle and 1.2
+   the bundle that is broken on purpose.
+
+   ```bash
+   DEMO_VERSION=1.0 ./build.sh
+   tail -f ~/.cache/linux-update-demo/yocto/logs/build-*.log
+   cat ~/.cache/linux-update-demo/yocto/logs/build-*.exit
+   DEMO_VERSION=1.1 ./build.sh    # after the first one ends
+   DEMO_VERSION=1.2 ./build.sh
+   ```
+
+Layers are pinned in `layers.txt`. Each version's disk image
+`core-image-minimal-qemux86-64.rootfs.wic` and bundle `qemu-demo-bundle-qemux86-64.raucb` are
+kept in `~/.cache/linux-update-demo/yocto/out/<version>/`.
 
 ## Run
 
 ```bash
-./run-qemu.sh --fresh                                       # a new copy of the built disk
+./run-qemu.sh --fresh                                       # a new copy of the 1.0 disk
 DEMO_CONSOLE=console.log ./run-qemu.sh                      # serial console to a file
 ./ssh.sh rauc status
 ```
 
-QEMU writes its pid to `~/.cache/linux-update-demo/run/qemu.pid`.
+QEMU writes its pid to `~/.cache/linux-update-demo/run/qemu.pid`. The guest reaches only the dev
+stack, as `http://10.0.2.2:8787`, forwarded to `127.0.0.1:8787` on the host; QEMU drops
+everything else it sends. The console prompt and a login name the image's version.
+
+## Update demo
+
+The image runs [pigeond](../../README.md) unprivileged with root units beside it
+(`meta-update-demo/recipes-core/update-demo-root/`):
+
+- `update-demo-install.path` runs the installer when pigeond writes
+  `/data/pigeond/install-request`. It installs `/data/pigeond/bundle.raucb` with RAUC, whatever
+  the request names, writes `install-result` and reboots. RAUC's signature check against the
+  demo CA is what allows an install.
+- `update-demo-gate.service` keeps the booted slot or sends the device back. A slot root has seen
+  pass is marked good at once on every boot, with or without a network. Any other slot waits
+  90 s (`GATE_WAIT_SECS`) for pigeond to check in from it; without that, the gate reboots and
+  GRUB returns to the slot it came from, which the gate then marks good and the other bad.
+- `update-demo-boot.service` removes a request left from before a boot, so an install a power
+  cut stopped is never run twice.
+
+Root keeps its record in `/data/update/` (`good`, `trial`, `history`). pigeond's endpoint and
+token are put on `/data/pigeond/` at provisioning, never into an image or bundle, so one image
+serves every device. pigeond polls every 5 s.
+
+Bundle 1.2 is broken on purpose, in the plainest way: its pigeond unit has a start step that
+always fails (`update-demo-broken.conf`), so pigeond never starts, never checks in, and the gate
+sends the device back to 1.1.
+
+Bundles carry the root file system only. The EFI partition holds GRUB and its config, which no
+demo version changes, so an update never rewrites the bootloader.
+
+1. Start the dev stack and seed its pigeon (`platform/up.sh`, `devstack.py seed`).
+2. Boot a fresh factory disk: `./run-qemu.sh --fresh`.
+3. Provision it with the seeded pigeon's endpoint and token. Neither is printed:
+
+   ```bash
+   ./provision.sh
+   ```
+
+   pigeond starts once the token lands and the dashboard shows the device on `fw_version`
+   `unknown`.
+4. Upload `out/1.1/qemu-demo-bundle-qemux86-64.raucb` as version 1.1 for board `qemux86-64` and
+   assign it. pigeond downloads it, the installer installs it to the other slot and reboots,
+   pigeond checks in and the gate keeps the slot. The shadow reads `current_version` equal to
+   `target_version`, with `current_config.firmware` naming 1.1.
+5. Upload and assign `out/1.2/...` as 1.2. The device installs it, boots it, nothing checks in,
+   and after the gate's wait it is back on 1.1. `current_version` stays below the target and
+   telemetry reads `update_state` `rolled_back`; 1.2 is not tried again under that target.
 
 ## Update by hand
 
+With no dev stack, ask the installer as pigeond would. Once the device has rebooted into the
+other slot, check in for it within the gate's 90 s, or let the wait run out to see it go back:
+
 ```bash
-./ssh.sh rauc status mark-good                              # mark the factory slot A good
-./ssh.sh 'cat > /data/bundle.raucb' < ~/.cache/linux-update-demo/yocto/build/tmp/deploy/images/qemux86-64/qemu-demo-bundle-qemux86-64.raucb
-./ssh.sh rauc install /data/bundle.raucb
-./ssh.sh systemctl reboot                                   # boots slot B
-./ssh.sh rauc status mark-good                              # keep B
+./ssh.sh 'cat > /data/pigeond/bundle.raucb' < ~/.cache/linux-update-demo/yocto/out/1.1/qemu-demo-bundle-qemux86-64.raucb
+./ssh.sh "echo '{\"version\":\"1.1\"}' | su -s /bin/sh pigeond -c 'cat > /data/pigeond/install-request'"
+./ssh.sh 'mkdir -p /run/pigeond && touch /run/pigeond/checked-in'
 ```
 
-`rauc-mark-good` is left out of the image, so nothing marks a boot good by itself. GRUB gives a
+`rauc-mark-good` is left out of the image, so only the gate marks a boot good. GRUB gives a
 slot one try per boot:
 
 - A boot that is not marked good falls back to the other slot at the next reboot, even when the
   slot was marked good on an earlier boot. Mark good on every boot.
 - When neither slot is marked good for its last boot, GRUB boots the rescue partition and clears
   both try flags, so the boot after that tries the first slot in `ORDER` again, bad or not.
-  After a fallback, mark the running slot good and the other bad:
-  `rauc status mark-good booted && rauc status mark-bad other`.
 
 ## Add a recipe
 
@@ -73,5 +131,7 @@ about a minute; the bundle picks up the same root file system.
 
 ## Sizes
 
-Root slots are 320M (the image uses 169M) and `/data` is 256M (a bundle is about 59 MiB), both
-set in `meta-update-demo/files/wic/update-demo-grub-efi.wks`.
+Root slots are 320M and `/data` is 256M, both set in
+`meta-update-demo/files/wic/update-demo-grub-efi.wks`. A bundle is about 51 MiB (53,680,348
+bytes), which leaves 13 MB under the dev stack's 64 MiB upload cap. The image leaves out kernel
+modules: the drivers this machine needs are built into its kernel.

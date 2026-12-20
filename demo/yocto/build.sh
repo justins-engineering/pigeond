@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the image and the bundle in a plain container, detached. Arguments are BitBake targets
-# (default: core-image-minimal qemu-demo-bundle). Prints the container id, the log and the exit
-# marker to watch.
+# (default: core-image-minimal qemu-demo-bundle). DEMO_VERSION (default 1.0) names the image and
+# bundle; output is kept under yocto/out/<version>/. Prints the container id, the log and the
+# exit marker to watch.
 set -eu
 
 src=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +33,7 @@ id=$(docker run -d --rm \
   -e DEMO_SRC="$src" \
   -e DEMO_LOG="$log" \
   -e DEMO_MARKER="$marker" \
+  -e DEMO_VERSION="${DEMO_VERSION:-1.0}" \
   -v "$cache:$cache" \
   -v "$repo:$repo:ro" \
   "$image" \
