@@ -252,8 +252,14 @@ impl Updater {
       return false;
     }
     if self.slot.as_deref() != Some(pending.from_slot.as_str()) {
-      // The new slot booted. It is recorded as running only once it checks in, so a slot
-      // that never does leaves the state file as it was for the fallback to read.
+      // A failed install left this slot as it was, so booting it is not the target running.
+      if let Some(Err(e)) = result {
+        self.fail(state, &pending, &install_error(&e));
+        return true;
+      }
+      // No result still counts: the installer reboots after a good install even when it could
+      // not hand the result over. The new slot is recorded as running only once it checks in,
+      // so a slot that never does leaves the state file as it was for the fallback to read.
       self.pending = Some(pending);
       self.checkin_due = true;
       self.set(UpdateState::Installing, None);

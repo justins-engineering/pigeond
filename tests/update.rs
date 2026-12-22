@@ -847,3 +847,47 @@ fn a_failed_download_is_not_read_as_a_rollback() {
     "the install overwrites B, so its record goes"
   );
 }
+
+#[test]
+fn a_slot_change_after_a_failed_install_is_not_a_check_in() {
+  let dir = scratch("update-failed-then-other-slot");
+  let dovecote = MockDovecote::start(TOKEN);
+  on_1_1(&dir, &dovecote);
+  target(&dovecote, "1.2", &image("1.2"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-3", "B").tick(Instant::now());
+  // The installer refuses 1.2, and a reset boots A before pigeond reads the result.
+  install(&dir, false);
+
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-4", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert!(!dir.join("run").join("checked-in").exists());
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert!(current_version < target_version);
+  assert_ne!(current["firmware"]["version"], "1.2", "1.2 is not claimed");
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "unknown");
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install:Failed to verify bundle");
+  assert_eq!(downloads(&dovecote), 2, "1.2 is not fetched again");
+}
+
+#[test]
+fn a_new_slot_checks_in_when_the_install_left_no_result() {
+  let dir = scratch("update-no-result");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  // The installer could not hand its result over: it removes the request and reboots anyway.
+  std::fs::remove_file(dir.join("data").join("install-request")).unwrap();
+
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(dir.join("run").join("checked-in").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "1.1");
+  assert_eq!(m["update_state"], "confirmed");
+}
