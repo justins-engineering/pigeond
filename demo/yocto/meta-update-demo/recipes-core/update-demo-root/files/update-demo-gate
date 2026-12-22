@@ -3,9 +3,11 @@
 # slot one try on every boot, not only the first after an install, so this runs on every boot:
 # a slot left unmarked is dropped at the next reboot.
 #
-# Root decides from its own record, never from a file pigeond can write. A slot root has seen
-# pass stays put whatever the network does. Any other slot is on trial: it is kept only once
-# pigeond has checked in from it, which needs the backend reachable and pigeond working.
+# Root decides from its own record, never from a file pigeond can write. A slot is on trial only
+# when the installer's record names it: it is kept only once pigeond has checked in from it,
+# which needs the backend reachable and pigeond working. Any other slot stays put whatever the
+# network does. That includes a slot GRUB fell back to because the recorded one missed its mark:
+# pigeond has no install to check in for there, and a wait would end on the rescue system.
 #
 # Root's record and RAUC's slot state must tell one story, and /data may be full, since pigeond
 # shares it. A slot the record already names good needs no write to stay good. A slot on trial
@@ -22,6 +24,16 @@ log() {
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gate: $*" >>"$rec/history"
 }
 
+# A slot left unmarked is dropped at the next reboot, so a mark that fails is tried again.
+mark_good() {
+  tries=3
+  while ! rauc status mark-good booted >/dev/null; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 1
+    sleep 1
+  done
+}
+
 # Succeeds only when root's record names the booted slot, read back after any write.
 record_good() {
   if [ "$(cat "$rec/good" 2>/dev/null)" != "$booted" ]; then
@@ -34,22 +46,43 @@ record_good() {
 }
 
 # The installer takes a request only from the slot named here. /run starts empty, so it refuses
-# one until this boot's record names the booted slot and no trial is left.
+# one until this boot's record names the booted slot and no trial is left. A slot that got this
+# far also gives the next rescue boot its one reboot back.
 settled() {
+  rm -f "$rec/rescued"
   [ -d /run/update-demo ] || mkdir -m 0700 /run/update-demo
   echo "$booted" >/run/update-demo/good
 }
 
 booted=$(sed -n 's/.*rauc\.slot=\([^ ]*\).*/\1/p' /proc/cmdline)
+# GRUB boots the rescue system when neither slot is marked good for its last boot, and clears
+# the try flag of every slot RAUC has not marked bad. One reboot lets those slots try again; the
+# record of it stops a second, so a device whose slots keep failing stays on the rescue system.
 if [ -z "$booted" ]; then
-  log "no rauc.slot on the kernel command line (rescue boot), nothing to mark"
+  if [ -e "$rec/rescued" ]; then
+    log "rescue boot, and no slot was marked good since the last one: staying here"
+    exit 0
+  fi
+  if ! true >"$rec/rescued"; then
+    log "rescue boot, could not record it: staying here"
+    exit 1
+  fi
+  sync
+  log "rescue boot, rebooting once to try the slots again"
+  systemctl --no-block reboot
   exit 0
 fi
 good=$(cat "$rec/good" 2>/dev/null || true)
+trial_slot=
+trial_version=
+if [ -e "$rec/trial" ]; then
+  read -r trial_slot trial_version <"$rec/trial"
+fi
 
-# A factory image, or a slot that already passed.
-if [ -z "$good" ] || [ "$booted" = "$good" ]; then
-  if ! rauc status mark-good booted >/dev/null; then
+# A factory image, a slot that already passed, or a slot GRUB fell back to with no install
+# behind it.
+if [ -z "$good" ] || [ "$booted" = "$good" ] || [ "$trial_slot" != "$booted" ]; then
+  if ! mark_good; then
     log "could not mark slot $booted good"
     exit 1
   fi
@@ -58,9 +91,6 @@ if [ -z "$good" ] || [ "$booted" = "$good" ]; then
     exit 1
   fi
   if [ -e "$rec/trial" ]; then
-    trial_slot=
-    trial_version=
-    read -r trial_slot trial_version <"$rec/trial"
     if [ -n "$trial_slot" ] && [ "$trial_slot" != "$booted" ]; then
       rauc status mark-bad other >/dev/null || log "could not mark slot $trial_slot bad"
       log "rolled back: $trial_version on slot $trial_slot was not kept," \
@@ -73,6 +103,8 @@ if [ -z "$good" ] || [ "$booted" = "$good" ]; then
       exit 1
     fi
     sync
+  elif [ -n "$good" ] && [ "$booted" != "$good" ]; then
+    log "fell back: slot $good was not marked good on its last boot, slot $booted marked good"
   else
     log "slot $booted marked good"
   fi
@@ -84,7 +116,7 @@ log "slot $booted is on trial, waiting up to $wait s for pigeond to check in"
 i=0
 while [ "$i" -lt "$wait" ]; do
   if [ -e "$checked_in" ]; then
-    if rauc status mark-good booted >/dev/null && record_good; then
+    if mark_good && record_good; then
       # A trial record left behind names the slot now recorded good, which the next boot drops.
       rm -f "$rec/trial"
       sync
