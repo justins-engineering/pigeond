@@ -137,14 +137,7 @@ impl Client {
     let mut response = request.call().map_err(|e| transient(&e))?;
     let status = response.status().as_u16();
     if !(200..=299).contains(&status) {
-      match status {
-        300..=399 => self.last_failure.set(Some("redirect")),
-        500.. => self.last_failure.set(Some("5xx")),
-        _ => {}
-      }
-      return outcome(&response, status)
-        .map(|_| ())
-        .map_err(DownloadError::Call);
+      return Err(DownloadError::Call(self.refusal(&response, status)));
     }
     let length = response
       .headers()
@@ -201,11 +194,6 @@ impl Client {
       }
     };
     let status = response.status().as_u16();
-    match status {
-      300..=399 => self.last_failure.set(Some("redirect")),
-      500.. => self.last_failure.set(Some("5xx")),
-      _ => {}
-    }
     let read = |response: &mut ureq::http::Response<ureq::Body>| {
       response
         .body_mut()
@@ -218,7 +206,29 @@ impl Client {
         self.last_failure.set(Some(kind(&e)));
         CallError::Retry(Failure::Transient)
       }),
-      _ => outcome(&response, status),
+      _ => Err(self.refusal(&response, status)),
+    }
+  }
+
+  /// The error an answer outside `2xx` stands for, naming a redirect or a `5xx` as the failure.
+  fn refusal(&self, response: &ureq::http::Response<ureq::Body>, status: u16) -> CallError {
+    match status {
+      300..=399 => self.last_failure.set(Some("redirect")),
+      500.. => self.last_failure.set(Some("5xx")),
+      _ => {}
+    }
+    match status {
+      401 => CallError::Retry(Failure::Auth),
+      429 => {
+        let retry_after = response
+          .headers()
+          .get("retry-after")
+          .and_then(|v| v.to_str().ok())
+          .and_then(|v| v.trim().parse::<u64>().ok());
+        CallError::Retry(Failure::RateLimited(retry_after))
+      }
+      400..=499 => CallError::Refused(status),
+      _ => CallError::Retry(Failure::Transient),
     }
   }
 }
@@ -259,22 +269,6 @@ fn kind(error: &ureq::Error) -> &'static str {
       _ => "network",
     },
     _ => "other",
-  }
-}
-
-fn outcome(response: &ureq::http::Response<ureq::Body>, status: u16) -> Result<Vec<u8>, CallError> {
-  match status {
-    401 => Err(CallError::Retry(Failure::Auth)),
-    429 => {
-      let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-      Err(CallError::Retry(Failure::RateLimited(retry_after)))
-    }
-    400..=499 => Err(CallError::Refused(status)),
-    _ => Err(CallError::Retry(Failure::Transient)),
   }
 }
 

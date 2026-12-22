@@ -62,6 +62,13 @@ pub fn report_version(shadow: &Shadow, firmware_done: bool) -> i32 {
   0
 }
 
+/// Whether the shadow's target is the one last applied: its version and its content, since a
+/// reset backend can hand out a version number again.
+fn target_applied(shadow: &Shadow, state: &State) -> bool {
+  state.applied_version == Some(shadow.target_version)
+    && state.applied_digest == digest(shadow.target_config.as_bytes())
+}
+
 /// The apply rule. The shadow decides: a `target_version` that differs from `current_version`
 /// in either direction (a reset backend counts down) is applied. The state file only saves
 /// work: a version already applied under this boot is just reported. After a reboot a target
@@ -80,8 +87,7 @@ pub fn decide(
   let new_boot = state.boot_id != boot_id;
   let version = shadow.target_version;
   let spent = state.attempt_version == Some(version) && state.attempts >= APPLY_BUDGET;
-  let applied = state.applied_version == Some(version)
-    && state.applied_digest == digest(shadow.target_config.as_bytes());
+  let applied = target_applied(shadow, state);
   let claim = report_version(shadow, firmware_done);
   if shadow.current_version == claim && (claim == version || applied) {
     return match (new_boot && reapply_after_boot, spent) {
@@ -493,9 +499,7 @@ impl Agent {
     }
     let mut answer = reported.map(|_| ());
     if reported == Ok(false) && !self.checkin_reported {
-      let applied = self.state.applied_version == Some(shadow.target_version)
-        && self.state.applied_digest == digest(shadow.target_config.as_bytes());
-      let (config, done) = if applied {
+      let (config, done) = if target_applied(shadow, &self.state) {
         (shadow.target_config.as_str(), done)
       } else {
         (self.state.applied_config.as_str(), false)
