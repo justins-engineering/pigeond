@@ -96,6 +96,12 @@ fn downloads(dovecote: &MockDovecote) -> usize {
     .len()
 }
 
+/// Reports the backend got.
+fn reports(dovecote: &MockDovecote) -> usize {
+  let p = dovecote.pigeon.lock().unwrap();
+  p.requests_to("POST", SHADOW).len()
+}
+
 /// (target_version, current_version, current_config) as the backend holds them.
 fn shadow(dovecote: &MockDovecote) -> (i32, i32, serde_json::Value) {
   let p = dovecote.pigeon.lock().unwrap();
@@ -531,17 +537,11 @@ fn the_new_slot_checks_in_and_reports_the_target() {
   assert_eq!(m["update_state"], "confirmed");
 
   // A restart under the same boot is in sync: no report, no download.
-  let posts = dovecote
-    .pigeon
-    .lock()
-    .unwrap()
-    .requests_to("POST", SHADOW)
-    .len();
+  let posts = reports(&dovecote);
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
   clock.tick(&mut agent);
-  let p = dovecote.pigeon.lock().unwrap();
-  assert_eq!(p.requests_to("POST", SHADOW).len(), posts);
-  assert_eq!(p.requests_to("GET", FIRMWARE).len(), 1);
+  assert_eq!(reports(&dovecote), posts);
+  assert_eq!(downloads(&dovecote), 1);
 }
 
 #[test]
@@ -564,24 +564,11 @@ fn a_check_in_that_failed_is_retried_with_its_own_report() {
 
   // In sync with nothing to apply, the check-in still needs a report that gets through.
   std::fs::remove_file(dir.join("run")).unwrap();
-  let posts = dovecote
-    .pigeon
-    .lock()
-    .unwrap()
-    .requests_to("POST", SHADOW)
-    .len();
+  let posts = reports(&dovecote);
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
   clock.tick(&mut agent);
   assert!(dir.join("run").join("checked-in").exists());
-  assert_eq!(
-    dovecote
-      .pigeon
-      .lock()
-      .unwrap()
-      .requests_to("POST", SHADOW)
-      .len(),
-    posts + 1
-  );
+  assert_eq!(reports(&dovecote), posts + 1);
   assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
 }
 
@@ -710,23 +697,10 @@ fn tables_apply_at_once_and_the_version_waits_for_the_firmware() {
 
   // Polls while the install runs neither rewrite the tables nor report again.
   redis.clear();
-  let posts = dovecote
-    .pigeon
-    .lock()
-    .unwrap()
-    .requests_to("POST", SHADOW)
-    .len();
+  let posts = reports(&dovecote);
   agent.tick(Instant::now());
   assert!(redis.names().is_empty());
-  assert_eq!(
-    dovecote
-      .pigeon
-      .lock()
-      .unwrap()
-      .requests_to("POST", SHADOW)
-      .len(),
-    posts
-  );
+  assert_eq!(reports(&dovecote), posts);
 
   install(&dir, true);
   let mut agent = update_agent(&dir, &dovecote, redis_apply(), "boot-2", "B");
@@ -1490,20 +1464,20 @@ fn a_check_in_that_cannot_make_its_file_is_retried_without_a_report() {
   let mut clock = Clock::new();
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
   clock.tick(&mut agent);
-  let posts = || {
-    let p = dovecote.pigeon.lock().unwrap();
-    p.requests_to("POST", SHADOW).len()
-  };
-  let reported = posts();
+  let reported = reports(&dovecote);
   clock.tick(&mut agent);
   clock.tick(&mut agent);
-  assert_eq!(posts(), reported, "one report is enough for this run");
+  assert_eq!(
+    reports(&dovecote),
+    reported,
+    "one report is enough for this run"
+  );
   assert_eq!(metrics(&dovecote)["update_state"], "installing");
 
   std::fs::remove_file(dir.join("run")).unwrap();
   clock.tick(&mut agent);
   assert!(dir.join("run").join("checked-in").exists());
-  assert_eq!(posts(), reported);
+  assert_eq!(reports(&dovecote), reported);
   assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
 }
 
