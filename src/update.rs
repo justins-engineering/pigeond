@@ -250,6 +250,7 @@ impl Updater {
       self.pending = None;
       return self.fell_back(state);
     };
+    let target_version = pending.target_version;
     // The request before the result: the installer writes the result before it removes the
     // request, so seeing neither is not an install still running.
     let requested = self.dir.join(REQUEST).exists();
@@ -259,7 +260,7 @@ impl Updater {
         None if !requested => {
           // Cut off between writing pending and the request, or the installer took the request
           // and left no result: start the target over, on the budget a failed download spends.
-          if self.spend(state, &pending, "install_lost") {
+          if self.spend(state, &pending.firmware, target_version, "install_lost") {
             return true;
           }
           log::warn(&log::line(&[
@@ -285,7 +286,7 @@ impl Updater {
           self.set(UpdateState::AwaitingReboot, None);
         }
         Some(Err(e)) => {
-          self.fail(state, &pending, &install_error(&e));
+          self.fail(state, &pending.firmware, target_version, &install_error(&e));
           return true;
         }
       }
@@ -295,7 +296,7 @@ impl Updater {
     if self.slot.as_deref() != Some(pending.from_slot.as_str()) {
       // A failed install left this slot as it was, so booting it is not the target running.
       if let Some(Err(e)) = result {
-        self.fail(state, &pending, &install_error(&e));
+        self.fail(state, &pending.firmware, target_version, &install_error(&e));
         return true;
       }
       // No result still counts: the installer reboots after a good install even when it could
@@ -308,11 +309,16 @@ impl Updater {
     }
     // The slot that asked runs again after a reboot: the install did not take.
     match result {
-      Some(Ok(())) => self.fail(state, &pending, "rolled_back"),
-      Some(Err(e)) => self.fail(state, &pending, &install_error(&e)),
+      Some(Ok(())) => self.fail(state, &pending.firmware, target_version, "rolled_back"),
+      Some(Err(e)) => self.fail(state, &pending.firmware, target_version, &install_error(&e)),
       // A reboot the installer did not cause. The boot unit has removed the request, so
       // nothing will install it.
-      None => self.fail(state, &pending, "install_interrupted"),
+      None => self.fail(
+        state,
+        &pending.firmware,
+        target_version,
+        "install_interrupted",
+      ),
     }
     true
   }
@@ -330,8 +336,8 @@ impl Updater {
     if other.slot == slot || attempt.sha256 != other.firmware.sha256 || !attempt.checked_in {
       return false;
     }
-    let pending = pending_for(&other.firmware, attempt.target_version, &other.slot, "");
-    self.fail(state, &pending, "rolled_back");
+    let (firmware, target_version) = (other.firmware.clone(), attempt.target_version);
+    self.fail(state, &firmware, target_version, "rolled_back");
     true
   }
 
@@ -410,7 +416,12 @@ impl Updater {
       self.set(UpdateState::Failed, Some("no_slot".to_string()));
       return (false, Ok(()));
     };
-    let pending = pending_for(firmware, target_version, &from_slot, boot_id);
+    let pending = Pending {
+      firmware: firmware.clone(),
+      target_version,
+      from_slot,
+      boot_id: boot_id.to_string(),
+    };
 
     self.set(UpdateState::Downloading, None);
     log::info(&log::line(&[
@@ -429,7 +440,7 @@ impl Updater {
     let code = match fetched {
       Ok(()) => None,
       Err(Fetch::Mismatch(code)) => {
-        self.fail(state, &pending, code);
+        self.fail(state, firmware, target_version, code);
         return (true, Ok(()));
       }
       // The token or the rate limit: the backend's state, not this image's. Hold, unspent.
@@ -445,7 +456,7 @@ impl Updater {
         ]));
         // A full disk fails the next try the same way, after it fetched the whole image again.
         if kind == std::io::ErrorKind::StorageFull {
-          self.fail(state, &pending, "no_space");
+          self.fail(state, firmware, target_version, "no_space");
           return (true, Ok(()));
         }
         Some("disk")
@@ -459,7 +470,7 @@ impl Updater {
         code,
       ]));
       // Given up: nothing is left to hold for.
-      if self.spend(state, &pending, "download") {
+      if self.spend(state, firmware, target_version, "download") {
         return (true, Ok(()));
       }
       self.set(UpdateState::Downloading, Some(code.to_string()));
@@ -471,7 +482,10 @@ impl Updater {
       " checked, install requested",
     ]));
     // The install overwrites the other slot, so a record of what that slot ran is stale.
-    let stale = state.firmware.as_ref().is_some_and(|f| f.slot != from_slot);
+    let stale = state
+      .firmware
+      .as_ref()
+      .is_some_and(|f| f.slot != pending.from_slot);
     if stale {
       state.firmware = None;
     }
@@ -574,21 +588,26 @@ impl Updater {
 
   /// Counts a failed try of a target. Returns whether it was the last one the budget allows,
   /// which gives the target up with `code`.
-  fn spend(&mut self, state: &mut State, pending: &Pending, code: &str) -> bool {
-    let firmware = &pending.firmware;
+  fn spend(
+    &mut self,
+    state: &mut State,
+    firmware: &Firmware,
+    target_version: i32,
+    code: &str,
+  ) -> bool {
     let spent = state
       .firmware_attempt
       .as_ref()
-      .filter(|a| a.sha256 == firmware.sha256 && a.target_version == pending.target_version)
+      .filter(|a| a.sha256 == firmware.sha256 && a.target_version == target_version)
       .map_or(0, |a| a.failures);
     let failures = spent.saturating_add(1);
     if failures >= APPLY_BUDGET {
-      self.fail(state, pending, code);
+      self.fail(state, firmware, target_version, code);
       return true;
     }
     state.firmware_attempt = Some(FirmwareAttempt {
       sha256: firmware.sha256.clone(),
-      target_version: pending.target_version,
+      target_version,
       failures,
       error: None,
       checked_in: false,
@@ -597,24 +616,24 @@ impl Updater {
   }
 
   /// Gives up a target: it is not tried again under the same `target_version`.
-  fn fail(&mut self, state: &mut State, pending: &Pending, code: &str) {
+  fn fail(&mut self, state: &mut State, firmware: &Firmware, target_version: i32, code: &str) {
     if code == "rolled_back" {
       log::warn(&log::line(&[
         "firmware ",
-        &pending.firmware.version,
+        &firmware.version,
         " rolled back: the bootloader went back to the other slot",
       ]));
     } else {
       log::warn(&log::line(&[
         "firmware ",
-        &pending.firmware.version,
+        &firmware.version,
         " not installed: ",
         code,
       ]));
     }
     state.firmware_attempt = Some(FirmwareAttempt {
-      sha256: pending.firmware.sha256.clone(),
-      target_version: pending.target_version,
+      sha256: firmware.sha256.clone(),
+      target_version,
       failures: 0,
       error: Some(code.to_string()),
       checked_in: false,
@@ -675,15 +694,6 @@ fn given_up(code: &str) -> UpdateState {
     UpdateState::RolledBack
   } else {
     UpdateState::Failed
-  }
-}
-
-fn pending_for(firmware: &Firmware, target_version: i32, slot: &str, boot_id: &str) -> Pending {
-  Pending {
-    firmware: firmware.clone(),
-    target_version,
-    from_slot: slot.to_string(),
-    boot_id: boot_id.to_string(),
   }
 }
 
