@@ -15,8 +15,8 @@ request=$dir/install-request
 bundle=$rec/bundle.raucb
 
 log() {
-  echo "$*"
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) install: $*" >>"$rec/history"
+  printf '%s\n' "$*"
+  printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ) install: $*" >>"$rec/history"
 }
 
 # pigeond reads the result, so it is world-readable and lands whole. Written in root's folder and
@@ -39,6 +39,14 @@ pigeond_file() {
   [ "$(stat -c '%F:%U' "$1" 2>/dev/null)" = "regular file:pigeond" ]
 }
 
+# What pigeond takes as a version: 1 to 64 printable ASCII characters, no space and no slash.
+version_ok() {
+  case $1 in
+  '' | *[!!-~]* | */*) return 1 ;;
+  esac
+  [ "${#1}" -le 64 ]
+}
+
 [ -e "$request" ] || [ -L "$request" ] || exit 0
 
 # A hard link names the same file, so pigeond can no longer swap it for a pipe or a link that
@@ -47,14 +55,20 @@ rm -f "$rec/request"
 version=
 read_ok=0
 if ln "$request" "$rec/request" 2>/dev/null && pigeond_file "$rec/request"; then
-  # For the record only; a version pigeond wrote is kept to plain characters.
+  # For the record only. The second sed undoes the escapes of a JSON string.
   version=$(dd if="$rec/request" bs=512 count=1 2>/dev/null |
-    sed -n 's/.*"version":"\([0-9A-Za-z._-]*\)".*/\1/p')
+    sed -n 's/.*"version":"\([^"\\]*\(\\.[^"\\]*\)*\)".*/\1/p' |
+    sed 's/\\\(.\)/\1/g')
   read_ok=1
 fi
 rm -f "$rec/request"
 if [ "$read_ok" = 0 ]; then
   log "refused a request that is not a regular file pigeond made"
+  result '{"ok":false,"error":"bad_request"}'
+  exit 0
+fi
+if ! version_ok "$version"; then
+  log "refused a request with a missing or unusable version"
   result '{"ok":false,"error":"bad_request"}'
   exit 0
 fi
@@ -105,7 +119,8 @@ fi
 
 # Both records are written before RAUC runs, while a failure can still refuse cleanly: /data is
 # shared with pigeond and may be full. After the install only a rename is left.
-if ! echo "$version" >"$rec/installing" || ! echo "$other $version" >"$rec/trial.tmp"; then
+if ! printf '%s\n' "$version" >"$rec/installing" ||
+  ! printf '%s\n' "$other $version" >"$rec/trial.tmp"; then
   rm -f "$bundle" "$rec/installing" "$rec/trial.tmp"
   log "refused $version: could not write root's record"
   result '{"ok":false,"error":"record_failed"}'

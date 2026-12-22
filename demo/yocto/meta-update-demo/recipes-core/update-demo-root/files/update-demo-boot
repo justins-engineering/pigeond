@@ -11,8 +11,8 @@ rec=/data/update
 id=/data/identity
 
 log() {
-  echo "$*"
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) boot: $*" >>"$rec/history"
+  printf '%s\n' "$*"
+  printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ) boot: $*" >>"$rec/history"
 }
 
 # The folders are names in /data, which only root can change, so these never act through

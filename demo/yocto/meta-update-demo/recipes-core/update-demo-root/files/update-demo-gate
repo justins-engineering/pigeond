@@ -20,8 +20,8 @@ checked_in=/run/pigeond/checked-in
 wait=${GATE_WAIT_SECS:-90}
 
 log() {
-  echo "$*"
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gate: $*" >>"$rec/history"
+  printf '%s\n' "$*"
+  printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ) gate: $*" >>"$rec/history"
 }
 
 # A slot left unmarked is dropped at the next reboot, so a mark that fails is tried again.
