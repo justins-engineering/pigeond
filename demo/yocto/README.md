@@ -8,10 +8,15 @@ is a local demo image: root logs in only with a demo SSH key, over a port QEMU f
 ## Needs
 
 - docker, with the user in the `docker` group
-- `qemu-system-x86_64` with KVM, and OVMF in `/usr/share/edk2/x64` (or set `DEMO_OVMF_DIR`)
+- `qemu-system-x86_64` with KVM and libslirp 4.9.4 or newer
+- OVMF as `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd` in `/usr/share/edk2/x64` (or set
+  `DEMO_OVMF_DIR` to a folder that holds both under those names)
 - `socat`, which carries the guest's one connection to the dev stack
 - rustup with the `x86_64-unknown-linux-musl` target, and clang, for `build-pigeond.sh`
 - about 20 GB under `~/.cache/linux-update-demo` (or set `DEMO_CACHE`)
+
+An older libslirp does not forward to `10.0.2.2`, the address the guest uses for the host, and
+QEMU exits at start with `Conflicting/invalid host:port in guest forwarding rule`.
 
 ## Build
 
