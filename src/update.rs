@@ -141,6 +141,8 @@ pub struct Updater {
   slot: Option<String>,
   /// The install asked for, as last read from `pending`.
   pending: Option<Pending>,
+  /// `pending` is there and cannot be used. Said once, and no install is asked for meanwhile.
+  bad_pending: bool,
   /// The new slot booted: check in once a poll and a report get through.
   checkin_due: bool,
   /// An install was settled: its files go once the state that records it is saved, so a power
@@ -163,6 +165,7 @@ impl Updater {
       checked_in_file,
       slot,
       pending: None,
+      bad_pending: false,
       checkin_due: false,
       cleanup_due: false,
       state: UpdateState::Idle,
@@ -207,10 +210,23 @@ impl Updater {
     if self.slot.is_none() {
       return false;
     }
-    let pending = match std::fs::read(self.dir.join(PENDING)) {
-      Ok(bytes) => serde_json::from_slice::<Pending>(&bytes).ok(),
-      Err(_) => None,
+    let pending = match self.read_pending() {
+      Ok(pending) => pending,
+      Err(why) => {
+        // The install this record would settle may be under way or just booted, so the lack
+        // of a record is not read as a fall back.
+        if !self.bad_pending {
+          log::error(&log::line(&[
+            "cannot use the pending install record: ",
+            &why,
+          ]));
+        }
+        self.bad_pending = true;
+        self.pending = None;
+        return false;
+      }
     };
+    self.bad_pending = false;
     let Some(pending) = pending else {
       self.pending = None;
       return self.fell_back(state);
@@ -354,6 +370,11 @@ impl Updater {
     if self.pending.is_some() || self.cleanup_due {
       return (false, Ok(()));
     }
+    // A request would overwrite the record of an install that may be under way.
+    if self.bad_pending {
+      self.set(UpdateState::Failed, Some("bad_pending".to_string()));
+      return (false, Ok(()));
+    }
     let attempt = state
       .firmware_attempt
       .as_ref()
@@ -487,6 +508,18 @@ impl Updater {
     };
     let bytes = serde_json::to_vec(&request).map_err(std::io::Error::other)?;
     write_atomic(&self.dir.join(REQUEST), &bytes)
+  }
+
+  /// Reads `pending`. `Err` says why a record that is there cannot be used.
+  fn read_pending(&self) -> Result<Option<Pending>, String> {
+    let bytes = match std::fs::read(self.dir.join(PENDING)) {
+      Ok(bytes) => bytes,
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(e) => return Err(e.kind().to_string()),
+    };
+    serde_json::from_slice(&bytes)
+      .map(Some)
+      .map_err(|_| "it does not parse".to_string())
   }
 
   /// A result that is there and cannot be read is a failed install, like one that does not

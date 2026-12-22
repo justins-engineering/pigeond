@@ -935,3 +935,33 @@ fn an_install_result_that_cannot_be_read_is_a_failed_install() {
   assert_eq!(m["update_state"], "failed");
   assert_eq!(m["update_error"], "install:bad_result");
 }
+
+#[test]
+fn a_pending_record_that_does_not_parse_is_kept_and_nothing_is_installed() {
+  let dir = scratch("update-bad-pending");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  let pending = dir.join("data").join("pending");
+  std::fs::write(&pending, b"{not json").unwrap();
+
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 1, "no second download over it");
+  assert_eq!(std::fs::read(&pending).unwrap(), b"{not json");
+  assert!(agent.state.firmware_attempt.is_none());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "bad_pending");
+
+  // The other slot cannot tell what it runs, so it does not check in.
+  install(&dir, true);
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(!dir.join("run").join("checked-in").exists());
+  assert_eq!(downloads(&dovecote), 1);
+  assert_eq!(metrics(&dovecote)["update_error"], "bad_pending");
+}
