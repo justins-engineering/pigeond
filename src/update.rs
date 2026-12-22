@@ -203,6 +203,10 @@ impl Updater {
   /// `state` changed and needs saving. Runs every round, before the poll, since the installer
   /// works while the daemon runs and the boot after it may never reach the backend.
   pub fn settle(&mut self, state: &mut State, boot_id: &str) -> bool {
+    // A boot that names no slot cannot tell a new slot from a fall back: the files wait.
+    if self.slot.is_none() {
+      return false;
+    }
     let pending = match std::fs::read(self.dir.join(PENDING)) {
       Ok(bytes) => serde_json::from_slice::<Pending>(&bytes).ok(),
       Err(_) => None,
@@ -247,8 +251,7 @@ impl Updater {
       self.pending = Some(pending);
       return false;
     }
-    let slot = self.slot.as_deref().unwrap_or("");
-    if slot != pending.from_slot {
+    if self.slot.as_deref() != Some(pending.from_slot.as_str()) {
       // The new slot booted. It is recorded as running only once it checks in, so a slot
       // that never does leaves the state file as it was for the fallback to read.
       self.pending = Some(pending);
@@ -350,10 +353,10 @@ impl Updater {
       return (false, Ok(()));
     }
     let failures = attempt.map_or(0, |a| a.failures);
+    // Not saved as a failure: the next boot may name a slot again.
     let Some(from_slot) = self.slot.clone() else {
-      let pending = pending_for(firmware, target_version, "", boot_id);
-      self.fail(state, &pending, "no_slot");
-      return (true, Ok(()));
+      self.set(UpdateState::Failed, Some("no_slot".to_string()));
+      return (false, Ok(()));
     };
     let pending = pending_for(firmware, target_version, &from_slot, boot_id);
 

@@ -746,3 +746,36 @@ fn a_refused_download_is_named_4xx() {
     .collect();
   assert_eq!(errors, ["4xx", "4xx", "download", "download"]);
 }
+
+#[test]
+fn a_boot_that_names_no_slot_leaves_a_pending_install_alone() {
+  let dir = scratch("update-no-slot");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  // A rescue boot: no rauc.slot on the command line.
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert!(agent.state.firmware_attempt.is_none(), "nothing is saved");
+  let data = dir.join("data");
+  for name in ["pending", "install-result", "bundle.raucb"] {
+    assert!(data.join(name).exists(), "{name} removed");
+  }
+  assert!(!dir.join("run").join("checked-in").exists());
+  assert_eq!(downloads(&dovecote), 1);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "no_slot");
+
+  // The new slot boots after it and still checks in.
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-3", "B");
+  clock.tick(&mut agent);
+  assert!(dir.join("run").join("checked-in").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
+}
