@@ -1,4 +1,5 @@
-# The community layer's qemux86-grub-efi.wks with larger root slots and data partition.
+# From https://github.com/rauc/meta-rauc-community (meta-rauc-qemux86/files/wic/qemux86-grub-efi.wks
+# at 0130875, MIT: see COPYING.MIT in this layer), with larger root slots and data partition.
 # core-image-minimal with RAUC and all kernel modules filled 169M of the example's 200M slot,
 # too little room for the update agent; 320M leaves room for both even with the modules back.
 # The example's 100M data partition does not hold a downloaded bundle (about 51 MiB) beside the
