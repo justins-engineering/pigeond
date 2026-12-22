@@ -178,8 +178,9 @@ C code; the armv7 build links with the toolchain's own `rust-lld`. About 1.8 MB 
 - `serde`, `serde_json`: the wire shapes and the state file.
 - `ureq` with `rustls` (ring, bundled webpki roots): blocking HTTPS with no async runtime, no
   OpenSSL and no dependence on the image's CA store. The roots are frozen into the binary until a
-  new one ships. Held at 3.5 in `Cargo.toml`: 3.6 puts aws-lc-rs behind the same feature, which
-  does not cross-build for armv7 with `scripts/build-static.sh`.
+  new one ships. Held at 3.5 in `Cargo.toml` by choice: 3.6 swaps ring for aws-lc-rs behind the
+  same feature, another C build that `scripts/build-static.sh` has not been tried with for armv7.
+  No later ureq minor is taken until it has.
 - `ring`: the sha256 of a downloaded firmware image. rustls already builds it at this version,
   so naming it adds no crate.
 
