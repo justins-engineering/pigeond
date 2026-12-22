@@ -74,8 +74,7 @@ so they are left out rather than reported as done.
 | `redis` | `ok` or `down`, from a `PING` |
 | `fw_version` | the running bundle's version, or `unknown` |
 | `fw_slot` | `rauc.slot` from the kernel command line |
-| `update_state` | `idle`, `downloading`, `installing`, `awaiting_reboot`, `confirmed`, `rolled_back`, `failed` |
-| `update_error` | why, as a short code (`size`, `sha256`, `download`, `install:...`, ...) |
+| `update_state`, `update_error` | where a firmware update stands and why; see [Firmware updates](#firmware-updates) |
 | anything else | the sign-health hook: `key=value` lines from `health_file` |
 
 The `fw_*` and `update_*` keys are sent only with `update_dir` set. The hook is the `Health`
@@ -184,6 +183,27 @@ between settles the install again rather than losing it. A request that is gone 
 in the boot that asked for it, starts the target over: a restart came between writing `pending`
 and the request, or the installer dropped the request. Each start-over spends one of the
 target's three tries.
+
+What telemetry reads:
+
+| `update_state` | `update_error` | |
+|---|---|---|
+| `idle` | | the target names no firmware |
+| `downloading` | | the image is being fetched |
+| `downloading` | `4xx`, `5xx`, `redirect`, `dns`, `connect`, `timeout`, `tls`, `protocol`, `body`, `network`, `other`, `disk` | a try failed and the next one waits |
+| `installing` | | the install is requested, or the new slot booted and has not checked in |
+| `awaiting_reboot` | | the installer answered `{"ok":true}` |
+| `confirmed` | | the target's firmware runs on a slot that checked in |
+| `rolled_back` | `rolled_back` | the bootloader went back to the old slot |
+| `failed` | `size`, `sha256` | the download is not the image the target names |
+| `failed` | `download` | three tries failed, the last one a download |
+| `failed` | `install_lost` | three tries failed, the last one a request gone with no result |
+| `failed` | `no_space` | the disk filled up; given up at once, since each try fetches the whole image |
+| `failed` | `install:<error>` | the installer's error, cut to 64 bytes; `install:unknown` when it gave none, `install:bad_result` for a result that cannot be read |
+| `failed` | `install_interrupted` | the device rebooted on the same slot before any result |
+| `failed` | `bad_pending` | `pending` cannot be read; it is kept and nothing is installed over it |
+| `failed` | `bad_firmware` | `firmware` is not what step 1 takes |
+| `failed` | `no_slot` | no `rauc.slot` on the kernel command line, as on a rescue system; nothing is saved and `pending` waits for a boot that names one |
 
 A target given up is not tried again for the same sha256 and `target_version`; a new
 `target_version` reopens it. Any change to the target config is a new target, not only the
