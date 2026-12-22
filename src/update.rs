@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::APPLY_BUDGET;
 use crate::backoff::Failure;
 use crate::client::{CallError, Client, DownloadError};
 use crate::log;
@@ -44,6 +43,9 @@ const RESULT: &str = "install-result";
 const MAX_INSTALL_ERROR_BYTES: usize = 64;
 /// Longest firmware version taken. Every reading carries it as `fw_version`.
 const MAX_VERSION_BYTES: usize = 64;
+/// Failed tries of one firmware target before it is given up: downloads that did not complete
+/// and requests that vanished. A new `target_version` reopens them.
+const TRY_BUDGET: u32 = 3;
 
 /// Where an update stands, as the `update_state` telemetry key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +108,8 @@ pub fn target(target_config: &str) -> Target {
   let Ok(firmware) = Firmware::deserialize(firmware) else {
     return Target::Invalid;
   };
-  let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-  let sha_ok = firmware.sha256.len() == 64 && firmware.sha256.bytes().all(hex);
+  let lower_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+  let sha_ok = firmware.sha256.len() == 64 && firmware.sha256.bytes().all(lower_hex);
   let plain = |b: u8| b.is_ascii_graphic() && b != b'/';
   let version = &firmware.version;
   let version_ok = (1..=MAX_VERSION_BYTES).contains(&version.len()) && version.bytes().all(plain);
@@ -118,7 +120,7 @@ pub fn target(target_config: &str) -> Target {
 }
 
 /// The running slot: `rauc.slot=<name>` on the kernel command line.
-pub fn slot_from_cmdline(cmdline: &str) -> Option<String> {
+fn slot_from_cmdline(cmdline: &str) -> Option<String> {
   cmdline
     .split_whitespace()
     .find_map(|arg| arg.strip_prefix("rauc.slot="))
@@ -513,10 +515,10 @@ impl Updater {
     }
   }
 
-  /// Sets the state when no target firmware is outstanding.
-  pub fn idle(&mut self, done: bool) {
+  /// Nothing to fetch: the target's firmware runs (`confirmed`), or it names none.
+  pub fn rest(&mut self, confirmed: bool) {
     if self.pending.is_none() && !self.checkin_due {
-      let state = if done {
+      let state = if confirmed {
         UpdateState::Confirmed
       } else {
         UpdateState::Idle
@@ -613,7 +615,7 @@ impl Updater {
       .filter(|a| a.sha256 == firmware.sha256 && a.target_version == target_version)
       .map_or(0, |a| a.failures);
     let failures = spent.saturating_add(1);
-    if failures >= APPLY_BUDGET {
+    if failures >= TRY_BUDGET {
       self.fail(state, firmware, target_version, code);
       return true;
     }

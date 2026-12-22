@@ -15,9 +15,8 @@ use crate::telemetry::{merge_health, uptime_secs, FileHealth, Health, NoHealth, 
 use crate::update::{self, Target, Updater};
 use crate::wire::{Shadow, ShadowReport};
 
-/// Failed applies of one `target_version` before the daemon stops trying it, and failed
-/// downloads of one firmware target. A new version reopens the budget, the same rule the Zephyr
-/// library's FOTA attempt budget follows.
+/// Failed applies of one `target_version` before the daemon stops trying it. A new version
+/// reopens the budget, the same rule the Zephyr library's FOTA attempt budget follows.
 pub const APPLY_BUDGET: u32 = 3;
 
 /// What the last apply did, for telemetry.
@@ -549,7 +548,7 @@ impl Agent {
         return Ok(());
       }
       _ => {
-        update.idle(done && target != Target::None);
+        update.rest(done && target != Target::None);
         return Ok(());
       }
     };

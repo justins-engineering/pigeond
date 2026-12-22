@@ -65,8 +65,8 @@ pub struct FirmwareAttempt {
   pub sha256: String,
   /// The `target_version` that named it.
   pub target_version: i32,
-  /// Downloads that failed on the network, the disk or the backend, bounded by the apply
-  /// budget.
+  /// Failed tries: downloads that did not complete and requests that vanished. The update step
+  /// gives the target up at its budget.
   pub failures: u32,
   /// Why it was given up, when it was: never tried again under this target.
   pub error: Option<String>,
