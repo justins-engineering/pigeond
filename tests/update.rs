@@ -336,6 +336,171 @@ fn a_full_disk_gives_the_target_up_at_once() {
   assert_eq!(m["update_error"], "no_space");
 }
 
+/// Failed tries counted against the target, as the state file would hold them.
+fn failures(agent: &Agent) -> Option<u32> {
+  agent.state.firmware_attempt.as_ref().map(|a| a.failures)
+}
+
+#[test]
+fn a_401_or_a_429_on_the_image_holds_without_spending_a_try() {
+  let dir = scratch("update-unspent");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    for status in [429, 401, 429, 401] {
+      p.force("GET", "/firmware", status, None);
+    }
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  // One refusal more than the budget has tries.
+  for _ in 0..4 {
+    clock.tick(&mut agent);
+    assert!(!agent.last_ok);
+    assert_eq!(failures(&agent), None);
+  }
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 5);
+  assert!(dir.join("data").join("install-request").exists());
+}
+
+#[test]
+fn a_restart_between_failed_downloads_does_not_reopen_the_budget() {
+  let dir = scratch("update-budget-restarts");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    for _ in 0..3 {
+      p.force("GET", "/firmware", 502, None);
+    }
+  }
+  // A daemon restarted after every try has only the state file to count with.
+  for tries in 1..=3 {
+    update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+    assert_eq!(downloads(&dovecote), tries);
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert_eq!(
+    downloads(&dovecote),
+    3,
+    "the backend serves it again by then"
+  );
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "download");
+}
+
+#[test]
+fn a_disk_failure_that_stays_is_given_up() {
+  let dir = scratch("update-disk-budget");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  std::fs::create_dir(dir.join("data").join("bundle.raucb.part")).unwrap();
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(1));
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(2));
+  clock.tick(&mut agent);
+  assert!(agent.last_ok, "given up: nothing to hold for");
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "download");
+}
+
+#[test]
+fn a_new_target_version_reopens_the_download_budget() {
+  let dir = scratch("update-budget-reopened");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    for _ in 0..4 {
+      p.force("GET", "/firmware", 502, None);
+    }
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(2));
+
+  // One try left, and the same image comes under a new target_version.
+  target(
+    &dovecote,
+    "1.1",
+    &bytes,
+    serde_json::json!({"firmware_repush": 1}),
+  );
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(1));
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(2));
+  assert!(!agent.last_ok, "still held for the third try");
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 5);
+  assert!(dir.join("data").join("install-request").exists());
+}
+
+#[test]
+fn a_start_over_spends_the_budget_a_failed_download_spends() {
+  let dir = scratch("update-budget-shared");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("GET", "/firmware", 502, None);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(1));
+  clock.tick(&mut agent);
+  // The installer takes two requests and leaves no result for either.
+  let request = dir.join("data").join("install-request");
+  std::fs::remove_file(&request).unwrap();
+  clock.tick(&mut agent);
+  assert_eq!(failures(&agent), Some(2));
+  std::fs::remove_file(&request).unwrap();
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 3);
+  assert!(!request.exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install_lost");
+}
+
+#[test]
+fn a_firmware_key_that_names_no_image_fails_and_is_not_claimed() {
+  let dir = scratch("update-bad-firmware");
+  let dovecote = MockDovecote::start(TOKEN);
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .put_target(r#"{"firmware":{"version":"1.1"}}"#);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 0);
+  let (target_version, current_version, _) = shadow(&dovecote);
+  assert!(current_version < target_version);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "bad_firmware");
+}
+
 #[test]
 fn the_new_slot_checks_in_and_reports_the_target() {
   let dir = scratch("update-checkin");
