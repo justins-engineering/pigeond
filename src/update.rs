@@ -271,7 +271,7 @@ impl Updater {
 
   /// A slot checked in and then the other one booted: the check-in came after the gate's
   /// deadline, or the slot failed later, and the bootloader went back. The target that checked
-  /// in is rolled back, and what the booted slot runs is no longer known.
+  /// in is rolled back. Its slot's record stays, for a boot that returns to that slot.
   fn fell_back(&mut self, state: &mut State) -> bool {
     let Some(slot) = self.slot.as_deref() else {
       return false;
@@ -279,11 +279,10 @@ impl Updater {
     let (Some(other), Some(attempt)) = (&state.firmware, &state.firmware_attempt) else {
       return false;
     };
-    if other.slot == slot || attempt.sha256 != other.firmware.sha256 || attempt.error.is_some() {
+    if other.slot == slot || attempt.sha256 != other.firmware.sha256 || !attempt.checked_in {
       return false;
     }
     let pending = pending_for(&other.firmware, attempt.target_version, &other.slot, "");
-    state.firmware = None;
     self.fail(state, &pending, "rolled_back");
     true
   }
@@ -318,6 +317,7 @@ impl Updater {
       target_version: pending.target_version,
       failures: 0,
       error: None,
+      checked_in: true,
     });
     state.firmware = Some(SlotFirmware {
       slot,
@@ -402,6 +402,7 @@ impl Updater {
           target_version,
           failures,
           error: None,
+          checked_in: false,
         });
         self.set(UpdateState::Downloading, Some(code.to_string()));
       }
@@ -412,9 +413,14 @@ impl Updater {
       &firmware.version,
       " checked, install requested",
     ]));
+    // The install overwrites the other slot, so a record of what that slot ran is stale.
+    let stale = state.firmware.as_ref().is_some_and(|f| f.slot != from_slot);
+    if stale {
+      state.firmware = None;
+    }
     self.pending = Some(pending);
     self.set(UpdateState::Installing, None);
-    (false, Ok(()))
+    (stale, Ok(()))
   }
 
   /// A `firmware` key this step cannot read: nothing to fetch, and nothing reported as done.
@@ -516,6 +522,7 @@ impl Updater {
       target_version: pending.target_version,
       failures: 0,
       error: Some(code.to_string()),
+      checked_in: false,
     });
     self.pending = None;
     self.checkin_due = false;

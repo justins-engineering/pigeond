@@ -34,8 +34,8 @@ pub struct State {
   pub attempt_version: Option<i32>,
   /// How many applies of `attempt_version` failed through the config's own fault.
   pub attempts: u32,
-  /// The bundle the running slot was installed from, once it checked in. Kept with its slot,
-  /// so a device back on the other slot does not claim it.
+  /// The bundle a slot was installed from, once it checked in. Kept with its slot: a device on
+  /// the other slot does not claim it, and one that comes back to the slot does.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub firmware: Option<SlotFirmware>,
   /// The firmware target last tried, so a failed one is not tried again. Kept after a check-in,
@@ -55,7 +55,8 @@ pub struct SlotFirmware {
 
 /// Tries of one firmware target, named by its image and the `target_version` that carried it:
 /// a new target reopens them, even for the same image.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FirmwareAttempt {
   /// The image's sha256.
   pub sha256: String,
@@ -66,6 +67,9 @@ pub struct FirmwareAttempt {
   pub failures: u32,
   /// Why it was given up, when it was: never tried again under this target.
   pub error: Option<String>,
+  /// Whether its slot checked in. A download waiting for its retry has no `error` either, so
+  /// the lack of one does not say it.
+  pub checked_in: bool,
 }
 
 impl State {

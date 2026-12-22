@@ -779,3 +779,71 @@ fn a_boot_that_names_no_slot_leaves_a_pending_install_alone() {
   assert!(dir.join("run").join("checked-in").exists());
   assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
 }
+
+#[test]
+fn a_return_to_the_slot_that_checked_in_reads_done_again() {
+  let dir = scratch("update-return");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = on_1_1(&dir, &dovecote);
+
+  // One boot of B is reset before the gate marks it, so the bootloader tries A once.
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-3", "A");
+  clock.tick(&mut agent);
+  let (target_version, current_version, _) = shadow(&dovecote);
+  assert!(current_version < target_version);
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "unknown");
+  assert_eq!(m["update_state"], "rolled_back");
+
+  // B boots again and still runs 1.1.
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-4", "B");
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+  assert_eq!(
+    current["firmware"],
+    firmware("1.1", bytes.len(), &sha256(&bytes))
+  );
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "1.1");
+  assert_eq!(m["update_state"], "confirmed");
+  assert!(m.get("update_error").is_none());
+  assert_eq!(downloads(&dovecote), 1, "1.1 is not fetched while it runs");
+}
+
+#[test]
+fn a_failed_download_is_not_read_as_a_rollback() {
+  let dir = scratch("update-retry-not-rollback");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = on_1_1(&dir, &dovecote);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-3", "A");
+  clock.tick(&mut agent);
+  assert_eq!(metrics(&dovecote)["update_state"], "rolled_back");
+
+  // A re-push of 1.1 from A, the image B's record still names, and its first download fails.
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("GET", "/firmware", 503, None);
+  target(
+    &dovecote,
+    "1.1",
+    &bytes,
+    serde_json::json!({"firmware_repush": 1}),
+  );
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 3);
+  assert!(dir.join("data").join("install-request").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+  assert!(
+    agent.state.firmware.is_none(),
+    "the install overwrites B, so its record goes"
+  );
+}
