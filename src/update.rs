@@ -227,7 +227,7 @@ impl Updater {
   /// `state` changed and needs saving. Runs every round, before the poll, since the installer
   /// works while the daemon runs and the boot after it may never reach the backend.
   pub fn settle(&mut self, state: &mut State, boot_id: &str) -> bool {
-    // A boot that names no slot cannot tell a new slot from a fall back: the files wait.
+    // A boot that names no slot cannot tell a new slot from a fallback: the files wait.
     if self.slot.is_none() {
       return false;
     }
@@ -235,7 +235,7 @@ impl Updater {
       Ok(pending) => pending,
       Err(why) => {
         // The install this record would settle may be under way or just booted, so the lack
-        // of a record is not read as a fall back.
+        // of a record is not read as a fallback.
         if !self.bad_pending {
           log::error(&log::line(&[
             "cannot use the pending install record: ",
@@ -366,7 +366,7 @@ impl Updater {
       &slot,
       ", checked in",
     ]));
-    // The attempt stays beside the slot's firmware, so a fall back after the check-in is read
+    // The attempt stays beside the slot's firmware, so a fallback after the check-in is read
     // as a rollback of this target rather than as firmware to fetch again.
     state.firmware_attempt = Some(FirmwareAttempt {
       sha256: pending.firmware.sha256.clone(),

@@ -494,10 +494,10 @@ impl Agent {
     done: bool,
     reported: Result<bool, CallError>,
   ) -> Result<(), CallError> {
-    if !self.update.as_ref().is_some_and(Updater::checkin_due) {
-      return reported.map(|_| ());
-    }
     let mut answer = reported.map(|_| ());
+    if !self.update.as_ref().is_some_and(Updater::checkin_due) {
+      return answer;
+    }
     if reported == Ok(false) && !self.checkin_reported {
       let (config, done) = if target_applied(shadow, &self.state) {
         (shadow.target_config.as_str(), done)
