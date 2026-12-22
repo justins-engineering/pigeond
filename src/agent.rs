@@ -453,7 +453,7 @@ impl Agent {
       }
       Action::ReportOnly => match plan(&shadow.target_config) {
         Ok(p) => self
-          .report(&p.applied, report_version(&shadow, done))
+          .report(p.applied, report_version(&shadow, done))
           .map(|()| true),
         Err(e) => {
           self.fail_attempt(shadow.target_version, e);
@@ -501,7 +501,7 @@ impl Agent {
         (self.state.applied_config.as_str(), false)
       };
       let config = plan(config).map_or_else(|_| serde_json::json!({}), |p| p.applied);
-      answer = self.report(&config, report_version(shadow, done));
+      answer = self.report(config, report_version(shadow, done));
     }
     // A 429 is the backend answering, and this round's poll already got through with the same
     // token. That is all the check-in vouches for, and an account over its allowance answers
@@ -620,29 +620,22 @@ impl Agent {
     if !report {
       return Ok(false);
     }
-    self.report(&plan.applied, report_version(shadow, done))?;
+    self.report(plan.applied, report_version(shadow, done))?;
     Ok(true)
   }
 
   /// Posts `applied` as `current_config`, with the running bundle as its `firmware` when that
   /// is known, and `version` as `current_version`.
-  fn report(&mut self, applied: &serde_json::Value, version: i32) -> Result<(), CallError> {
+  fn report(&mut self, mut applied: serde_json::Value, version: i32) -> Result<(), CallError> {
     let running = self.update.as_ref().and_then(|u| u.running(&self.state));
-    let with_firmware;
-    let config = match (running, applied.as_object()) {
-      (Some(firmware), Some(object)) => {
-        let mut object = object.clone();
-        let Ok(firmware) = serde_json::to_value(firmware) else {
-          return Err(CallError::Retry(Failure::Transient));
-        };
-        object.insert("firmware".to_string(), firmware);
-        with_firmware = serde_json::Value::Object(object);
-        &with_firmware
-      }
-      _ => applied,
-    };
+    if let (Some(firmware), Some(object)) = (running, applied.as_object_mut()) {
+      let Ok(firmware) = serde_json::to_value(firmware) else {
+        return Err(CallError::Retry(Failure::Transient));
+      };
+      object.insert("firmware".to_string(), firmware);
+    }
     let body = ShadowReport {
-      current_config: config,
+      current_config: &applied,
       current_version: version,
     };
     let Ok(bytes) = serde_json::to_vec(&body) else {
