@@ -183,6 +183,12 @@ impl Updater {
     (self.state, self.error.as_deref())
   }
 
+  /// Whether an install was asked for and is not settled, by the record on disk. Unlike the
+  /// rest, known before the first round.
+  pub fn install_pending(&self) -> bool {
+    self.dir.join(PENDING).exists()
+  }
+
   /// Whether a new slot is waiting to check in.
   pub fn checkin_due(&self) -> bool {
     self.checkin_due

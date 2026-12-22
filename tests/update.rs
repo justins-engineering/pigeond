@@ -1081,3 +1081,21 @@ fn a_check_in_that_cannot_make_its_file_is_retried_without_a_report() {
   assert_eq!(posts(), reported);
   assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
 }
+
+#[test]
+fn a_pending_install_is_known_before_the_first_round() {
+  let dir = scratch("update-pending-at-start");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  assert!(!agent.install_pending());
+  agent.tick(Instant::now());
+  install(&dir, true);
+
+  // The new slot starts with it, which is what lets its first round skip the start delay.
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  assert!(agent.install_pending());
+  agent.tick(Instant::now());
+  assert!(dir.join("run").join("checked-in").exists());
+  assert!(!agent.install_pending());
+}

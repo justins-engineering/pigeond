@@ -205,6 +205,12 @@ impl Agent {
     secs.clamp(config::MIN_INTERVAL_SECS, config::MAX_INTERVAL_SECS)
   }
 
+  /// Whether a firmware install waits for the first round to settle it. A new slot is on the
+  /// gate's clock until then.
+  pub fn install_pending(&self) -> bool {
+    self.update.as_ref().is_some_and(Updater::install_pending)
+  }
+
   /// Runs one round and returns how long to sleep before the next.
   pub fn tick(&mut self, now: Instant) -> Duration {
     // Re-read the token file before the retry, not only after the refusal, so a token replaced
