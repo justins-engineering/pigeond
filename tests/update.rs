@@ -1156,11 +1156,13 @@ fn a_boot_that_names_no_slot_leaves_a_pending_install_alone() {
   install(&dir, true);
 
   // A rescue boot: no rauc.slot on the command line.
+  let reported = reports(&dovecote);
   let mut clock = Clock::new();
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "");
   clock.tick(&mut agent);
   clock.tick(&mut agent);
   assert!(agent.last_ok);
+  assert_eq!(reports(&dovecote), reported, "nothing is reported");
   assert!(agent.state.firmware_attempt.is_none(), "nothing is saved");
   let data = dir.join("data");
   for name in ["pending", "install-result", "bundle.raucb"] {
@@ -1241,8 +1243,10 @@ fn a_failed_download_is_not_read_as_a_rollback() {
   assert_eq!(downloads(&dovecote), 3);
   assert!(dir.join("data").join("install-request").exists());
   assert_eq!(metrics(&dovecote)["update_state"], "installing");
+  let state = std::fs::read(dir.join("data").join("state.json")).unwrap();
+  let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
   assert!(
-    agent.state.firmware.is_none(),
+    state.get("firmware").is_none(),
     "the install overwrites B, so its record goes"
   );
 }
