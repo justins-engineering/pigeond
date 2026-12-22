@@ -141,7 +141,6 @@ struct Pending {
 #[derive(Deserialize)]
 struct InstallResult {
   ok: bool,
-  #[serde(default)]
   error: Option<String>,
 }
 
@@ -552,7 +551,7 @@ impl Updater {
     if result.ok {
       return Some(Ok(()));
     }
-    Some(Err(result.error.unwrap_or_default()))
+    Some(Err(result.error.unwrap_or_else(|| "unknown".to_string())))
   }
 
   /// Counts a failed try of a target. Returns whether it was the last one the budget allows,
@@ -749,6 +748,16 @@ mod tests {
   fn sha256_is_hex_of_the_digest() {
     let digest = ring::digest::digest(&ring::digest::SHA256, b"test");
     assert_eq!(hex(digest.as_ref()), SHA);
+  }
+
+  #[test]
+  fn a_failed_install_that_gives_no_reason_is_still_named() {
+    let dir = crate::test_dir("update-result");
+    let updater = Updater::new(dir.clone(), &dir.join("cmdline"), dir.join("checked-in"));
+    std::fs::write(dir.join(RESULT), r#"{"ok":false}"#).unwrap();
+    assert_eq!(updater.read_result(), Some(Err("unknown".to_string())));
+    std::fs::write(dir.join(RESULT), r#"{"ok":true}"#).unwrap();
+    assert_eq!(updater.read_result(), Some(Ok(())));
   }
 
   #[test]
