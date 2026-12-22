@@ -90,10 +90,10 @@ The image runs [pigeond](../../README.md) unprivileged with root units beside it
   cut stopped is never run twice, and makes the folders on `/data`. It keeps the trial record
   of such an install: if RAUC had already switched slots, the new one still has to check in.
 
-Root keeps its record in `/data/update/` (`good`, `trial`, `history`). pigeond's endpoint and
-token are put in `/data/identity/` at provisioning, never into an image or bundle, so one image
-serves every device. Only root can change that folder; pigeond reads it and owns only
-`/data/pigeond/`. pigeond polls every 5 s.
+Root keeps its record in `/data/update/` (`good`, `trial`, `history`, `rescued`). pigeond's
+endpoint and token are put in `/data/identity/` at provisioning, never into an image or bundle,
+so one image serves every device. Only root can change that folder; pigeond reads it and owns
+only `/data/pigeond/`. pigeond polls every 5 s.
 
 RAUC's own bus policy lets any user install a bundle or mark a slot. The image adds one that
 allows only root (`update-demo-rauc.conf`) and hides the system bus from pigeond, so the
@@ -170,7 +170,7 @@ slot one try per boot:
   the try flag of every slot RAUC has not marked bad, so the boot after that tries the first of
   those in `ORDER` again. The gate reboots once from the rescue system. If that ends on the
   rescue system again, with no slot marked good in between, the device stays there until
-  someone steps in.
+  someone steps in. Removing `/data/update/rescued` gives the gate its one reboot back.
 
 ## Add a recipe
 
