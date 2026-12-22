@@ -111,7 +111,7 @@ The steps need a PidgeIoT backend the guest can reach:
 - dovecote on the host's `127.0.0.1:8787`, as PidgeIoT's local dev stack runs it;
 - a firmware upload cap (`capsules::MAX_FIRMWARE_BYTES`) of at least the bundle's size;
 - a flock, and a pigeon in it with board `qemux86-64`;
-- the pigeon's guest endpoint, `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as
+- the pigeon's guest endpoint, `http://10.0.2.2:8787/device/pigeons/<pigeon_id>`, as
   `GUEST_ENDPOINT=...` in `~/.cache/linux-update-demo/devstack/device.env`, and its device
   token alone in `device-token` beside it, both 0600, which `provision.sh` takes by default.
 
