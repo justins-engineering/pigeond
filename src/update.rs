@@ -222,15 +222,19 @@ impl Updater {
     if pending.boot_id == boot_id {
       match result {
         None if !requested => {
-          // Cut off between writing pending and the request: start the target over.
+          // Cut off between writing pending and the request, or the installer took the request
+          // and left no result: start the target over, on the budget a failed download spends.
+          if self.spend(state, &pending, "install_lost") {
+            return true;
+          }
           log::warn(&log::line(&[
             "firmware ",
             &pending.firmware.version,
-            " was never requested, starting over",
+            " has no request and no result, starting over",
           ]));
           let _ = std::fs::remove_file(self.dir.join(PENDING));
           self.pending = None;
-          return false;
+          return true;
         }
         None => self.set(UpdateState::Installing, None),
         Some(Ok(())) => {
@@ -358,7 +362,6 @@ impl Updater {
       self.set(given_up(&error), Some(error));
       return (false, Ok(()));
     }
-    let failures = attempt.map_or(0, |a| a.failures);
     // Not saved as a failure: the next boot may name a slot again.
     let Some(from_slot) = self.slot.clone() else {
       self.set(UpdateState::Failed, Some("no_slot".to_string()));
@@ -399,17 +402,7 @@ impl Updater {
       Err(Fetch::Disk) => Some(("disk", Ok(()))),
     };
     if let Some((code, hold)) = error {
-      let failures = failures.saturating_add(1);
-      if failures >= APPLY_BUDGET {
-        self.fail(state, &pending, "download");
-      } else {
-        state.firmware_attempt = Some(FirmwareAttempt {
-          sha256: firmware.sha256.clone(),
-          target_version,
-          failures,
-          error: None,
-          checked_in: false,
-        });
+      if !self.spend(state, &pending, "download") {
         self.set(UpdateState::Downloading, Some(code.to_string()));
       }
       return (true, hold);
@@ -496,8 +489,14 @@ impl Updater {
     write_atomic(&self.dir.join(REQUEST), &bytes)
   }
 
+  /// A result that is there and cannot be read is a failed install, like one that does not
+  /// parse: read as none, its request would look never written and be started over.
   fn read_result(&self) -> Option<Result<(), String>> {
-    let bytes = std::fs::read(self.dir.join(RESULT)).ok()?;
+    let bytes = match std::fs::read(self.dir.join(RESULT)) {
+      Ok(bytes) => bytes,
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+      Err(_) => return Some(Err("bad_result".to_string())),
+    };
     let Ok(result) = serde_json::from_slice::<InstallResult>(&bytes) else {
       return Some(Err("bad_result".to_string()));
     };
@@ -505,6 +504,30 @@ impl Updater {
       return Some(Ok(()));
     }
     Some(Err(result.error.unwrap_or_default()))
+  }
+
+  /// Counts a failed try of a target. Returns whether it was the last one the budget allows,
+  /// which gives the target up with `code`.
+  fn spend(&mut self, state: &mut State, pending: &Pending, code: &str) -> bool {
+    let firmware = &pending.firmware;
+    let spent = state
+      .firmware_attempt
+      .as_ref()
+      .filter(|a| a.sha256 == firmware.sha256 && a.target_version == pending.target_version)
+      .map_or(0, |a| a.failures);
+    let failures = spent.saturating_add(1);
+    if failures >= APPLY_BUDGET {
+      self.fail(state, pending, code);
+      return true;
+    }
+    state.firmware_attempt = Some(FirmwareAttempt {
+      sha256: firmware.sha256.clone(),
+      target_version: pending.target_version,
+      failures,
+      error: None,
+      checked_in: false,
+    });
+    false
   }
 
   /// Gives up a target: it is not tried again under the same `target_version`.

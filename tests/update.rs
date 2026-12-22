@@ -891,3 +891,47 @@ fn a_new_slot_checks_in_when_the_install_left_no_result() {
   assert_eq!(m["fw_version"], "1.1");
   assert_eq!(m["update_state"], "confirmed");
 }
+
+#[test]
+fn a_request_that_keeps_vanishing_is_given_up() {
+  let dir = scratch("update-lost");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  // An installer that takes every request and leaves no result.
+  let request = dir.join("data").join("install-request");
+  for _ in 0..3 {
+    std::fs::remove_file(&request).unwrap();
+    clock.tick(&mut agent);
+  }
+  assert_eq!(downloads(&dovecote), 3);
+  assert!(!request.exists());
+  assert!(!dir.join("data").join("pending").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install_lost");
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 3);
+}
+
+#[test]
+fn an_install_result_that_cannot_be_read_is_a_failed_install() {
+  let dir = scratch("update-result-unreadable");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  // The installer takes the request and leaves a result pigeond cannot read: a directory.
+  let data = dir.join("data");
+  std::fs::remove_file(data.join("install-request")).unwrap();
+  std::fs::create_dir(data.join("install-result")).unwrap();
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1, "not started over");
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install:bad_result");
+}
