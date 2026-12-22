@@ -378,7 +378,7 @@ impl Updater {
 
   /// Acts on a firmware target the running slot does not run: downloads it, checks it and asks
   /// for the install, unless an install is under way or this target already failed. Returns
-  /// whether `state` changed, and a failed request to hold on.
+  /// whether `state` changed, and a failure to hold on.
   pub fn step(
     &mut self,
     client: &Client,
@@ -426,7 +426,7 @@ impl Updater {
         Fetch::Disk(e.kind())
       })
     });
-    let error = match fetched {
+    let code = match fetched {
       Ok(()) => None,
       Err(Fetch::Mismatch(code)) => {
         self.fail(state, &pending, code);
@@ -436,8 +436,8 @@ impl Updater {
       Err(Fetch::Call(e @ CallError::Retry(Failure::Auth | Failure::RateLimited(_)))) => {
         return (false, Err(e));
       }
-      Err(Fetch::Call(e @ CallError::Refused(_))) => Some(("4xx", Err(e))),
-      Err(Fetch::Call(e)) => Some((client.last_failure().unwrap_or("network"), Err(e))),
+      Err(Fetch::Call(CallError::Refused(_))) => Some("4xx"),
+      Err(Fetch::Call(_)) => Some(client.last_failure().unwrap_or("network")),
       Err(Fetch::Disk(kind)) => {
         log::error(&log::line(&[
           "cannot write the firmware image or its request: ",
@@ -448,14 +448,22 @@ impl Updater {
           self.fail(state, &pending, "no_space");
           return (true, Ok(()));
         }
-        Some(("disk", Ok(())))
+        Some("disk")
       }
     };
-    if let Some((code, hold)) = error {
-      if !self.spend(state, &pending, "download") {
-        self.set(UpdateState::Downloading, Some(code.to_string()));
+    if let Some(code) = code {
+      log::warn(&log::line(&[
+        "firmware ",
+        &firmware.version,
+        " not downloaded: ",
+        code,
+      ]));
+      // Given up: nothing is left to hold for.
+      if self.spend(state, &pending, "download") {
+        return (true, Ok(()));
       }
-      return (true, hold);
+      self.set(UpdateState::Downloading, Some(code.to_string()));
+      return (true, Err(CallError::Retry(Failure::Download)));
     }
     log::info(&log::line(&[
       "firmware ",

@@ -91,6 +91,7 @@ message, batched or not.
 - A network error or `5xx`: 5 s, doubling up to the poll interval. The warning names the kind
   (`dns`, `connect`, `timeout`, `tls`, `5xx`, ...), so a clock before NTP or a root missing from
   the bundle reads differently from a failing backend.
+- A failed firmware download: hold 60 s, doubling to 15 min. Each try fetches the whole image.
 
 Every hold adds up to half again at random, an auth hold up to a whole floor again, and the first
 round after start waits a random part of one interval. The failed-auth limit is 10 a minute per
@@ -139,10 +140,10 @@ copy already claims it, so the dashboard reads "Behind". Table applies go ahead 
 
 A target that fails (wrong size or hash, an install that fails, a rollback) is not tried again
 for the same sha256 and `target_version`; a new target, such as the dashboard's re-push, reopens
-it. A download that fails on the network or the backend backs off as any request does, and one
-that fails on the disk is tried again at the next round; either is given up after three tries.
-A full disk gives the target up at once, as `no_space`. The download runs inside the round, so a
-large image delays that round's telemetry.
+it. A download that fails on the network, the backend or the disk is held 60 s, then 120 s, and
+given up after three tries, so an outage of seconds cannot spend them all. A full disk gives the
+target up at once, as `no_space`. The download runs inside the round, so a large image delays
+that round's telemetry.
 
 Without `update_dir` a firmware target is logged once as not acted on and never reported as
 applied.

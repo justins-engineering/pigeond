@@ -269,6 +269,9 @@ impl Agent {
       CallError::Retry(Failure::RateLimited(_)) => {
         log::warn(&log::line(&["rate limited (429), holding ", &secs, " s"]));
       }
+      CallError::Retry(Failure::Download) => {
+        log::warn(&log::line(&["next firmware download in ", &secs, " s"]));
+      }
       CallError::Retry(Failure::Transient) => {
         let kind = self.client.last_failure().unwrap_or("bad answer");
         log::warn(&log::line(&[

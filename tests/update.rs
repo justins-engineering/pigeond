@@ -225,7 +225,7 @@ fn a_network_failure_backs_off_and_retries_within_the_budget() {
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
   let hold = clock.tick(&mut agent);
   assert!(!agent.last_ok);
-  assert!(hold >= Duration::from_secs(5) && hold <= Duration::from_millis(7500));
+  assert!(hold >= Duration::from_secs(60) && hold <= Duration::from_secs(90));
   assert!(!dir.join("data").join("install-request").exists());
 
   clock.tick(&mut agent);
@@ -249,11 +249,13 @@ fn a_download_that_keeps_failing_is_given_up() {
   }
   let mut clock = Clock::new();
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  // The poll backoff's two holds fit in 23 s. An outage that short must not spend every try.
+  let first = clock.tick(&mut agent);
+  let second = clock.tick(&mut agent);
+  assert!(first >= Duration::from_secs(60), "{first:?}");
+  assert!(second >= Duration::from_secs(120), "{second:?}");
   clock.tick(&mut agent);
-  clock.tick(&mut agent);
-  // The reading is taken before the failed send; the next round delivers it.
-  clock.tick(&mut agent);
-  clock.tick(&mut agent);
+  assert!(agent.last_ok, "given up: nothing to hold for");
   assert_eq!(downloads(&dovecote), 3);
   let m = metrics(&dovecote);
   assert_eq!(m["update_state"], "failed");
@@ -272,16 +274,19 @@ fn a_disk_failure_is_retried_within_the_budget() {
   // The image cannot be created: a directory has its name.
   let part = dir.join("data").join("bundle.raucb.part");
   std::fs::create_dir(&part).unwrap();
-  clock.tick(&mut agent);
-  clock.tick(&mut agent);
-  let m = metrics(&dovecote);
-  assert_eq!(m["update_state"], "downloading");
-  assert_eq!(m["update_error"], "disk");
+  let hold = clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(hold >= Duration::from_secs(60), "{hold:?}");
 
   std::fs::remove_dir(&part).unwrap();
   clock.tick(&mut agent);
   assert!(dir.join("data").join("install-request").exists());
-  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+  // The held round's reading arrives with this one's.
+  let p = dovecote.pigeon.lock().unwrap();
+  let batch: serde_json::Value =
+    serde_json::from_slice(&p.requests_to("POST", TELEMETRY)[0].body).unwrap();
+  assert_eq!(batch["reports"][0]["metrics"]["update_error"], "disk");
+  assert_eq!(batch["reports"][1]["metrics"]["update_state"], "installing");
 }
 
 #[test]
@@ -799,7 +804,8 @@ fn a_refused_download_is_named_4xx() {
   dovecote.pigeon.lock().unwrap().image.clear();
   let mut clock = Clock::new();
   let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
-  for _ in 0..4 {
+  // The readings of the two held rounds arrive with the third's.
+  for _ in 0..3 {
     clock.tick(&mut agent);
   }
   let p = dovecote.pigeon.lock().unwrap();
@@ -811,7 +817,7 @@ fn a_refused_download_is_named_4xx() {
     .iter()
     .filter_map(|r| r["metrics"]["update_error"].as_str())
     .collect();
-  assert_eq!(errors, ["4xx", "4xx", "download", "download"]);
+  assert_eq!(errors, ["4xx", "4xx", "download"]);
 }
 
 #[test]
