@@ -310,17 +310,13 @@ impl Updater {
       return false;
     }
     // The slot that asked runs again after a reboot: the install did not take.
+    let firmware = &pending.firmware;
     match result {
-      Some(Ok(())) => self.fail(state, &pending.firmware, target_version, "rolled_back"),
-      Some(Err(e)) => self.fail(state, &pending.firmware, target_version, &install_error(&e)),
+      Some(Ok(())) => self.fail(state, firmware, target_version, "rolled_back"),
+      Some(Err(e)) => self.fail(state, firmware, target_version, &install_error(&e)),
       // A reboot the installer did not cause. The boot unit has removed the request, so
       // nothing will install it.
-      None => self.fail(
-        state,
-        &pending.firmware,
-        target_version,
-        "install_interrupted",
-      ),
+      None => self.fail(state, firmware, target_version, "install_interrupted"),
     }
     true
   }
