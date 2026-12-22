@@ -965,3 +965,89 @@ fn a_pending_record_that_does_not_parse_is_kept_and_nothing_is_installed() {
   assert_eq!(downloads(&dovecote), 1);
   assert_eq!(metrics(&dovecote)["update_error"], "bad_pending");
 }
+
+#[test]
+fn a_report_that_fails_blocks_the_check_in() {
+  let dir = scratch("update-report-fails");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("POST", "/shadow", 503, None);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(!dir.join("run").join("checked-in").exists());
+  assert!(dir.join("data").join("pending").exists());
+
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert!(dir.join("run").join("checked-in").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
+}
+
+#[test]
+fn a_check_in_waits_for_its_own_report() {
+  let dir = scratch("update-own-report-fails");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  // The round's report lands but the file cannot be made, so the daemon after a restart is in
+  // sync and has only the check-in's own report to send.
+  std::fs::write(dir.join("run"), b"").unwrap();
+  update_agent(&dir, &dovecote, noop(), "boot-2", "B").tick(Instant::now());
+  std::fs::remove_file(dir.join("run")).unwrap();
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("POST", "/shadow", 503, None);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(!dir.join("run").join("checked-in").exists());
+
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert!(dir.join("run").join("checked-in").exists());
+}
+
+#[test]
+fn a_rate_limited_report_still_checks_in_and_holds() {
+  let dir = scratch("update-report-429");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  // An account over its allowance: the poll is answered, the report is not taken.
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("POST", "/shadow", 429, Some("42"));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  let hold = clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(hold >= Duration::from_secs(42) && hold <= Duration::from_secs(63));
+  assert!(dir.join("run").join("checked-in").exists());
+  let (target_version, current_version, _) = shadow(&dovecote);
+  assert!(current_version < target_version, "the report did not land");
+
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert_eq!(current_version, target_version);
+  assert_eq!(current["firmware"]["version"], "1.1");
+  assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
+}

@@ -433,23 +433,22 @@ impl Agent {
           self.state.boot_id.clone_from(&self.boot_id);
           self.save_state();
         }
-        false
+        Ok(false)
       }
       Action::Blocked => {
         self.apply_status = ApplyStatus::Error("budget_spent".to_string());
-        false
+        Ok(false)
       }
       Action::ReportOnly => match plan(&shadow.target_config) {
-        Ok(p) => {
-          self.report(&p.applied, report_version(&shadow, done))?;
-          true
-        }
+        Ok(p) => self
+          .report(&p.applied, report_version(&shadow, done))
+          .map(|()| true),
         Err(e) => {
           self.fail_attempt(shadow.target_version, e);
-          false
+          Ok(false)
         }
       },
-      Action::Apply { full, report } => self.apply_target(&shadow, full, report, done)?,
+      Action::Apply { full, report } => self.apply_target(&shadow, full, report, done),
     };
     self.check_in(&shadow, done, reported)?;
     self.step_firmware(&shadow, target, done)
@@ -469,12 +468,19 @@ impl Agent {
   }
 
   /// Under a new slot, once a poll and a report have both got through, tells the gate unit the
-  /// slot is good. A round with nothing else to report sends the report the check-in needs.
-  fn check_in(&mut self, shadow: &Shadow, done: bool, reported: bool) -> Result<(), CallError> {
+  /// slot is good. `reported` is how the round's own report went, and whether it had one: a
+  /// round with nothing else to report sends the report the check-in needs.
+  fn check_in(
+    &mut self,
+    shadow: &Shadow,
+    done: bool,
+    reported: Result<bool, CallError>,
+  ) -> Result<(), CallError> {
     if !self.update.as_ref().is_some_and(Updater::checkin_due) {
-      return Ok(());
+      return reported.map(|_| ());
     }
-    if !reported {
+    let mut answer = reported.map(|_| ());
+    if reported == Ok(false) {
       let applied = self.state.applied_version == Some(shadow.target_version)
         && self.state.applied_digest == digest(shadow.target_config.as_bytes());
       let (config, done) = if applied {
@@ -483,14 +489,22 @@ impl Agent {
         (self.state.applied_config.as_str(), false)
       };
       let config = plan(config).map_or_else(|_| serde_json::json!({}), |p| p.applied);
-      self.report(&config, report_version(shadow, done))?;
+      answer = self.report(&config, report_version(shadow, done));
+    }
+    // A 429 still came from the backend with the token accepted, which is all the check-in
+    // vouches for, and a paused account answers every report with one. The round holds for it.
+    if !matches!(
+      answer,
+      Ok(()) | Err(CallError::Retry(Failure::RateLimited(_)))
+    ) {
+      return answer;
     }
     if let Some(update) = self.update.as_mut() {
       if update.check_in(&mut self.state) {
         self.save_state();
       }
     }
-    Ok(())
+    answer
   }
 
   /// Acts on `target_config.firmware`: hands it to the update step, or says once that this
