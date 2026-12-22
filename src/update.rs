@@ -180,6 +180,8 @@ impl Updater {
     if slot.is_none() {
       log::warn("no rauc.slot on the kernel command line: firmware updates are off");
     }
+    // What a restart cut off is never resumed: a download starts from the first byte.
+    let _ = std::fs::remove_file(dir.join(BUNDLE_PART));
     Updater {
       dir,
       checked_in_file,
@@ -275,6 +277,8 @@ impl Updater {
             " has no request and no result, starting over",
           ]));
           let _ = std::fs::remove_file(self.dir.join(PENDING));
+          // Fetched again if the target still stands, and of no use if it was withdrawn.
+          let _ = std::fs::remove_file(self.dir.join(BUNDLE));
           self.pending = None;
           return true;
         }

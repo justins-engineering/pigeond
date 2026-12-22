@@ -656,6 +656,36 @@ fn a_request_cut_off_before_it_was_written_starts_the_target_over() {
 }
 
 #[test]
+fn a_target_withdrawn_before_its_start_over_leaves_no_bundle() {
+  let dir = scratch("update-no-request-withdrawn");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  let data = dir.join("data");
+  std::fs::remove_file(data.join("install-request")).unwrap();
+  dovecote.pigeon.lock().unwrap().put_target("{}");
+
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  assert!(!data.join("pending").exists());
+  assert!(!data.join("bundle.raucb").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "idle");
+}
+
+#[test]
+fn a_partial_download_left_by_a_restart_is_removed() {
+  let dir = scratch("update-part-left");
+  let dovecote = MockDovecote::start(TOKEN);
+  let part = dir.join("data").join("bundle.raucb.part");
+  std::fs::create_dir_all(dir.join("data")).unwrap();
+  std::fs::write(&part, b"half an image").unwrap();
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  assert!(!part.exists());
+}
+
+#[test]
 fn a_late_check_in_then_a_fallback_is_a_rollback() {
   let dir = scratch("update-late-checkin");
   let dovecote = MockDovecote::start(TOKEN);
