@@ -12,6 +12,7 @@ SRC_URI = "file://update-demo-boot \
            file://update-demo-install.service \
            file://update-demo-gate.service \
            file://update-demo-version.sh \
+           file://update-demo-rauc.conf \
            "
 
 S = "${UNPACKDIR}"
@@ -33,6 +34,9 @@ do_install() {
       update-demo-gate.service; do
     install -m 0644 ${S}/$f ${D}${systemd_system_unitdir}/$f
   done
+  # The bus reads this folder after RAUC's policy in ${datadir}, and the later rule wins.
+  install -d ${D}${sysconfdir}/dbus-1/system.d
+  install -m 0644 ${S}/update-demo-rauc.conf ${D}${sysconfdir}/dbus-1/system.d/
 
   # One build variable names every image; a person reads it at the console prompt or a login.
   install -d ${D}${sysconfdir}/issue.d ${D}${sysconfdir}/profile.d
