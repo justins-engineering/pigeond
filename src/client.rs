@@ -116,9 +116,9 @@ impl Client {
   }
 
   /// `GET <endpoint><path>`, streaming a body of exactly `size` bytes into `out`. No `Range`
-  /// header, so one request carries the whole object and the per-request rate limit never
-  /// comes into it. A read that waits a minute ends it as stalled, and the whole transfer has a
-  /// time that grows with `size`.
+  /// header, so one request carries the whole object and the route's rate limit counts it
+  /// once. A read that waits a minute ends it as stalled, and the whole transfer has a time
+  /// that grows with `size`.
   pub fn download(&self, path: &str, size: u64, out: &mut dyn Write) -> Result<(), DownloadError> {
     let timeout = REQUEST_TIMEOUT + Duration::from_secs(size / MIN_DOWNLOAD_BYTES_PER_SEC);
     let request = self
