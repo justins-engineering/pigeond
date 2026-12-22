@@ -73,16 +73,18 @@ The image runs [pigeond](../../README.md) unprivileged with root units beside it
   `/data/pigeond/install-request`. It installs `/data/pigeond/bundle.raucb` with RAUC, whatever
   the request names, writes `install-result` and reboots. RAUC's signature check against the
   demo CA is what allows an install. It takes a request only on a slot the gate has marked good
-  in this boot and root's record names good, with no slot on trial, and refuses any other as
-  `not_settled`. pigeond may put anything at a name in its folder, so the installer never opens
-  or writes a file there by path: it moves the bundle into its own folder and refuses it unless
-  it is a regular file pigeond made, and hands the result over by rename.
-- `update-demo-gate.service` keeps the booted slot or sends the device back. A slot root has seen
-  pass is marked good at once on every boot, with or without a network. Any other slot waits
-  90 s (`GATE_WAIT_SECS`) for pigeond to check in from it; without that, the gate reboots and
-  GRUB returns to the slot it came from, which the gate then marks good and the other bad. A
-  slot that checks in but cannot be recorded good, as when pigeond has filled `/data`, is marked
-  bad and left the same way.
+  in this boot and root's record names good, with no slot on trial. It waits up to 10 s for the
+  gate to get there and refuses any other as `not_settled`. pigeond may put anything at a name
+  in its folder, so the installer never opens or writes a file there by path: it moves the
+  bundle into its own folder and refuses it unless it is a regular file pigeond made, and hands
+  the result over by rename.
+- `update-demo-gate.service` keeps the booted slot or sends the device back. A slot is on trial
+  when root's record of an install names it: it waits 90 s (`GATE_WAIT_SECS`) for pigeond to
+  check in from it; without that, the gate reboots and GRUB returns to the slot it came from,
+  which the gate then marks good and the other bad. A slot that checks in but cannot be
+  recorded good, as when pigeond has filled `/data`, is marked bad and left the same way. Any
+  other slot is marked good at once on every boot, with or without a network. That includes a
+  slot GRUB fell back to because the recorded one missed its mark.
 - `update-demo-boot.service` removes a request left from before a boot, so an install a power
   cut stopped is never run twice, and makes the folders on `/data`.
 
@@ -90,6 +92,10 @@ Root keeps its record in `/data/update/` (`good`, `trial`, `history`). pigeond's
 token are put in `/data/identity/` at provisioning, never into an image or bundle, so one image
 serves every device. Only root can change that folder; pigeond reads it and owns only
 `/data/pigeond/`. pigeond polls every 5 s.
+
+RAUC's own bus policy lets any user install a bundle or mark a slot. The image adds one that
+allows only root (`update-demo-rauc.conf`) and hides the system bus from pigeond, so the
+installer is pigeond's only way to an install.
 
 Bundle 1.2 is broken on purpose, in the plainest way: its pigeond unit has a start step that
 always fails (`update-demo-broken.conf`), so pigeond never starts, never checks in, and the gate
@@ -158,9 +164,12 @@ see it go back:
 slot one try per boot:
 
 - A boot that is not marked good falls back to the other slot at the next reboot, even when the
-  slot was marked good on an earlier boot. Mark good on every boot.
+  slot was marked good on an earlier boot. The gate marks good on every boot.
 - When neither slot is marked good for its last boot, GRUB boots the rescue partition and clears
-  both try flags, so the boot after that tries the first slot in `ORDER` again, bad or not.
+  the try flag of every slot RAUC has not marked bad, so the boot after that tries the first of
+  those in `ORDER` again. The gate reboots once from the rescue system. If that ends on the
+  rescue system again, with no slot marked good in between, the device stays there until
+  someone steps in.
 
 ## Add a recipe
 
