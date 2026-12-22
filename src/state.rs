@@ -12,6 +12,7 @@ use std::path::Path;
 use crate::wire::Firmware;
 
 /// The state file's contents. Every field defaults, so a file from an older build still loads.
+/// In `update_dir` both slots' builds share the file, so a field is never renamed or removed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -45,7 +46,8 @@ pub struct State {
 }
 
 /// A slot and the bundle it was installed from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SlotFirmware {
   /// `rauc.slot` from the kernel command line.
   pub slot: String,

@@ -35,8 +35,9 @@ pub struct ShadowReport<'a> {
 
 /// `target_config.firmware`: the image the pigeon should run, served at
 /// `GET <endpoint>/firmware`. Reported back in `current_config.firmware` for the bundle the
-/// running slot was installed from. Pairs with `capsules::FirmwareTarget`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// running slot was installed from. Pairs with `capsules::FirmwareTarget`. Also kept in the
+/// update records both slots' builds read, where a field added here needs a serde default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Firmware {
   /// The catalog's label for the image.
   pub version: String,

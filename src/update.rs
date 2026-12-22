@@ -12,6 +12,11 @@
 //! - `pending`: pigeond's own record of the install it asked for, written before the request.
 //! - `install-request`: `{"version","size","sha256","path"}`, for the installer.
 //! - `install-result`: `{"ok":true}` or `{"ok":false,"error":"<short>"}`, from the installer.
+//!
+//! `pending` and the state file cross builds: the slot that asked writes them, the build on the
+//! other slot reads them after the reboot, and the first reads them back after a rollback. A
+//! field may be added to either with a serde default, and none renamed or removed, or the
+//! release that does it rolls back on every device.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -108,7 +113,8 @@ pub fn slot_from_cmdline(cmdline: &str) -> Option<String> {
 }
 
 /// pigeond's record of the install it asked for. `boot_id` tells the boot that asked from the
-/// one after it; `from_slot` tells a new slot from a fallback.
+/// one after it; `from_slot` tells a new slot from a fallback. The other slot's build reads it:
+/// these fields stay as they are, and a new one needs `#[serde(default)]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pending {
   #[serde(flatten)]

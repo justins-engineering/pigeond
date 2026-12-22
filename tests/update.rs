@@ -1099,3 +1099,62 @@ fn a_pending_install_is_known_before_the_first_round() {
   assert!(dir.join("run").join("checked-in").exists());
   assert!(!agent.install_pending());
 }
+
+/// `pending` and the state file as this version writes them for `image("1.1")`, byte for byte.
+/// The build on the other slot has to read this text, so keys may be added to it and none
+/// renamed or removed.
+const PENDING_TEXT: &str = concat!(
+  r#"{"version":"1.1","size":40000,"#,
+  r#""sha256":"e21999b4192163ad29ffaf2d1d96a4e3858c9f2735cdf9805f75f7891ee86101","#,
+  r#""target_version":2,"from_slot":"A","boot_id":"boot-1"}"#
+);
+const STATE_TEXT: &str = concat!(
+  r#"{"boot_id":"boot-1","applied_version":2,"applied_digest":"3a10986548854bab","#,
+  r#""applied_config":"{\"firmware\":{"#,
+  r#"\"sha256\":\"e21999b4192163ad29ffaf2d1d96a4e3858c9f2735cdf9805f75f7891ee86101\","#,
+  r#"\"size\":40000,\"version\":\"1.1\"}}","#,
+  r#""table_digests":{},"interval_secs":null,"attempt_version":null,"attempts":0}"#
+);
+
+#[test]
+fn the_other_slot_reads_the_records_this_version_writes() {
+  let bytes = image("1.1");
+  let sha = sha256(&bytes);
+  let dir = scratch("update-records-written");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join("data").join(name)).unwrap();
+  assert_eq!(read(&dir, "pending"), PENDING_TEXT);
+  assert_eq!(read(&dir, "state.json"), STATE_TEXT);
+
+  // The new slot starts from that text alone.
+  let dir = scratch("update-records-read");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  let data = dir.join("data");
+  std::fs::create_dir_all(&data).unwrap();
+  std::fs::write(data.join("pending"), PENDING_TEXT).unwrap();
+  std::fs::write(data.join("state.json"), STATE_TEXT).unwrap();
+  std::fs::write(data.join("install-result"), r#"{"ok":true}"#).unwrap();
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(dir.join("run").join("checked-in").exists());
+  assert_eq!(metrics(&dovecote)["fw_version"], "1.1");
+  let state: serde_json::Value = serde_json::from_str(&read(&dir, "state.json")).unwrap();
+  assert_eq!(
+    state["firmware"],
+    serde_json::json!({"slot": "B", "firmware": firmware("1.1", bytes.len(), &sha)})
+  );
+  assert_eq!(
+    state["firmware_attempt"],
+    serde_json::json!({"sha256": sha, "target_version": 2, "failures": 0, "error": null,
+      "checked_in": true})
+  );
+
+  // And the slot that asked reads the check-in back when the bootloader returns to it.
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-3", "A");
+  clock.tick(&mut agent);
+  assert_eq!(metrics(&dovecote)["update_state"], "rolled_back");
+}
