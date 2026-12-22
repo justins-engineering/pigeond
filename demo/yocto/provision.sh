@@ -1,7 +1,7 @@
 #!/bin/sh
 # Puts a device's identity in the running guest's /data/identity: its endpoint, which carries
 # the pigeon id, and its token. Both travel on stdin over the demo SSH forward and neither is
-# printed. With no arguments it takes the dev stack's seeded pigeon.
+# printed. With no arguments it takes device.env and device-token in the cache's devstack folder.
 # Usage: provision.sh [ENV_FILE TOKEN_FILE]
 set -eu
 

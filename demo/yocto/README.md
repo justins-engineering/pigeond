@@ -104,52 +104,51 @@ sends the device back to 1.1.
 Bundles carry the root file system only. The EFI partition holds GRUB and its config, which no
 demo version changes, so an update never rewrites the bootloader.
 
-1. Start PidgeIoT's local dev stack with dovecote on `127.0.0.1:8787` and an upload cap above
-   the bundle size. Production takes 2 MiB; the PidgeIoT repository's `linux-bundle-cap` branch
-   raises it to 64 MiB for the dev stack only. The scripts that bring it up are not part of this
-   repository. Whatever brings it up must:
+The steps need a PidgeIoT backend the guest can reach:
 
-   - run Postgres, Kratos and dovecote from a checkout of that branch, on loopback only, with
-     dovecote on `127.0.0.1:8787`;
-   - make a dev user, a flock and a pigeon with board `qemux86-64`;
-   - write the pigeon's guest endpoint, `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as
-     `GUEST_ENDPOINT=...` to `~/.cache/linux-update-demo/devstack/device.env`, and its device
-     token alone to `device-token` beside it, both 0600, which `provision.sh` takes by default;
-   - let steps 4 and 5 upload a bundle as a firmware version for that board and assign it to
-     the pigeon, from the dashboard or a script.
+- dovecote on the host's `127.0.0.1:8787`, as PidgeIoT's local dev stack runs it;
+- a firmware upload cap (`capsules::MAX_FIRMWARE_BYTES`) of at least the bundle's size;
+- a flock, and a pigeon in it with board `qemux86-64`;
+- the pigeon's guest endpoint, `http://10.0.2.2:8787/device/pigeons/<pigeon id>`, as
+  `GUEST_ENDPOINT=...` in `~/.cache/linux-update-demo/devstack/device.env`, and its device
+  token alone in `device-token` beside it, both 0600, which `provision.sh` takes by default.
 
-   The demo's own scripts do it this way, from a checkout of the branch
-   (`WORKTREE=<checkout>`):
+1. Boot a fresh factory disk: `./run-qemu.sh --fresh`.
+2. Provision it over the SSH forward. Neither the endpoint nor the token is printed:
 
    ```bash
-   NO_DASHBOARD=1 ./up.sh                   # Postgres, Kratos and dovecote under wrangler dev
-   python3 -I devstack.py seed              # the user, flock and pigeon, and the two files
-   python3 -I devstack.py upload FILE VERSION
-   python3 -I devstack.py assign VERSION
-   ./down.sh --purge                        # stop the stack and empty its data
-   ```
-2. Boot a fresh factory disk: `./run-qemu.sh --fresh`.
-3. Provision it over the SSH forward. Neither the endpoint nor the token is printed:
-
-   ```bash
-   ./provision.sh                        # the seeded pigeon
-   ./provision.sh ENV_FILE TOKEN_FILE    # or another one
+   ./provision.sh                        # the two files above
+   ./provision.sh ENV_FILE TOKEN_FILE    # or two others
    ```
 
    pigeond starts once the token lands, and its telemetry reads `fw_version` `unknown` a few
    seconds later.
-4. Upload `out/1.1/qemu-demo-bundle-qemux86-64.raucb` as version 1.1 for board `qemux86-64` and
-   assign it. pigeond downloads it, the installer installs it to the other slot and reboots,
-   pigeond checks in and the gate keeps the slot. The shadow reads `current_version` equal to
+3. Upload `out/1.1/qemu-demo-bundle-qemux86-64.raucb` as version 1.1 for board `qemux86-64`,
+   then assign it to the pigeon with the `size` and `sha256` the upload answers. The upload
+   needs a `Content-Length`, which `curl --data-binary` sends. Both calls are in PidgeIoT's
+   `docs/api.md`:
+
+   ```bash
+   curl -s -X POST 'http://127.0.0.1:8787/flocks/<flock_id>/firmware?version=1.1&board=qemux86-64' \
+     -H 'Cookie: ory_kratos_session=<session_token>' \
+     --data-binary @"$HOME/.cache/linux-update-demo/yocto/out/1.1/qemu-demo-bundle-qemux86-64.raucb"
+   curl -s -X PUT http://127.0.0.1:8787/pigeons/<pigeon_id>/shadow \
+     -H 'Cookie: ory_kratos_session=<session_token>' \
+     -H 'Content-Type: application/json' \
+     -d '{"target_config":{"firmware":{"version":"1.1","size":<size>,"sha256":"<sha256>"}}}'
+   ```
+
+   pigeond downloads it, the installer installs it to the other slot and reboots, pigeond
+   checks in and the gate keeps the slot. The shadow reads `current_version` equal to
    `target_version`, with `current_config.firmware` naming 1.1. About 25 s from the assign.
-5. Upload and assign `out/1.2/...` as 1.2. The device installs it, boots it, nothing checks in,
-   and after the gate's wait it is back on 1.1. `current_version` stays below the target and
-   telemetry reads `update_state` `rolled_back`; 1.2 is not tried again under that target. About
-   2 minutes from the assign, 90 s of it the gate's wait.
+4. Upload and assign `out/1.2/...` as 1.2 the same way. The device installs it, boots it,
+   nothing checks in, and after the gate's wait it is back on 1.1. `current_version` stays
+   below the target and telemetry reads `update_state` `rolled_back`; 1.2 is not tried again
+   under that target. About 2 minutes from the assign, 90 s of it the gate's wait.
 
 ## Update by hand
 
-With no dev stack, ask the installer as pigeond would, from a slot that has passed: the bundle
+With no backend, ask the installer as pigeond would, from a slot that has passed: the bundle
 first, then the request by rename, so the installer never sees half of it. Once the device has
 rebooted into the other slot, check in for it within the gate's 90 s, or let the wait run out to
 see it go back:
@@ -183,5 +182,5 @@ about a minute; the bundle picks up the same root file system.
 
 Root slots are 320M and `/data` is 256M, both set in
 `meta-update-demo/files/wic/update-demo-grub-efi.wks`. A bundle is about 51 MiB (53,680,348
-bytes), which leaves 13 MB under the dev stack's 64 MiB upload cap. The image leaves out kernel
-modules: the drivers this machine needs are built into its kernel.
+bytes), which the backend's upload cap has to cover. The image leaves out kernel modules: the
+drivers this machine needs are built into its kernel.
