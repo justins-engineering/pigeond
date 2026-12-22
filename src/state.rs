@@ -1,8 +1,9 @@
 //! What the daemon remembers across restarts, in one small JSON file.
 //!
 //! The shadow itself is the source of truth (apply whenever `target_version` differs from
-//! `current_version`); this file is a cache on top of it, so losing it costs one re-apply and
-//! nothing else.
+//! `current_version`); this file is a cache on top of it. Losing it costs one re-apply, and
+//! with firmware updates one install more: which bundle the slot runs and which target was
+//! given up go with it.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -75,7 +76,8 @@ pub struct FirmwareAttempt {
 }
 
 impl State {
-  /// Reads `path`. A missing or unreadable file is an empty state, which costs one re-apply.
+  /// Reads `path`. A missing or unreadable file is an empty state, which costs one re-apply
+  /// and, where a firmware target is set, one more install of it.
   pub fn load(path: &Path) -> (State, Option<String>) {
     match std::fs::read(path) {
       Ok(bytes) => match serde_json::from_slice(&bytes) {

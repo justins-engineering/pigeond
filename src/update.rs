@@ -13,6 +13,11 @@
 //! - `install-request`: `{"version","size","sha256","path"}`, for the installer.
 //! - `install-result`: `{"ok":true}` or `{"ok":false,"error":"<short>"}`, from the installer.
 //!
+//! A requested install is waited on until the installer answers or the device reboots, with
+//! no deadline: pigeond cannot tell a request nobody took from an install still writing the
+//! slot, and giving that one up would leave the new slot no record to check in with. A reboot
+//! settles a request nobody took as `install_interrupted`.
+//!
 //! `pending` and the state file cross builds: the slot that asked writes them, the build on the
 //! other slot reads them after the reboot, and the first reads them back after a rollback. A
 //! field may be added to either with a serde default, and none renamed or removed, or the
@@ -244,7 +249,7 @@ impl Updater {
       return self.fell_back(state);
     };
     // The request before the result: the installer writes the result before it removes the
-    // request, so seeing neither means no request was written.
+    // request, so seeing neither is not an install still running.
     let requested = self.dir.join(REQUEST).exists();
     let result = self.read_result();
     if pending.boot_id == boot_id {
@@ -297,11 +302,12 @@ impl Updater {
       self.set(UpdateState::Installing, None);
       return false;
     }
-    // No result: a reboot the installer did not cause. The boot unit has removed the request,
-    // so nothing will install it.
+    // The slot that asked runs again after a reboot: the install did not take.
     match result {
       Some(Ok(())) => self.fail(state, &pending, "rolled_back"),
       Some(Err(e)) => self.fail(state, &pending, &install_error(&e)),
+      // A reboot the installer did not cause. The boot unit has removed the request, so
+      // nothing will install it.
       None => self.fail(state, &pending, "install_interrupted"),
     }
     true
