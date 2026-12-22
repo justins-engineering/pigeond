@@ -219,9 +219,9 @@ so polls and telemetry wait for both.
 `current_version` reaches `target_version` only once the target's firmware runs, or when the
 target names none; until then it stays at the backend's copy below the target, or 0 when that
 copy already claims it, so the dashboard reads "Behind". Table applies go ahead meanwhile. The
-hold is deliberate: an echo of `target_version` would claim firmware that does not run.
-PidgeIoT's `docs/api.md` says under Device shadow to echo `target_version`, and pigeond departs
-from that until the target's firmware runs.
+hold is deliberate: an echo of `target_version` would claim firmware that does not run. The
+plain rule in PidgeIoT's `docs/api.md` (Device shadow) is to echo `target_version`; the hold
+applies only while a firmware target does not run.
 
 Without `update_dir` a firmware target is logged once as not acted on and never reported as
 applied.
