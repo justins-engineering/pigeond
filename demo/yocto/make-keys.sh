@@ -9,7 +9,7 @@ ssh=$cache/ssh
 
 umask 077
 
-if [ -e "$ca/ca.cert.pem" ]; then
+if [ -e "$ca/signer.cert.pem" ]; then
   echo "Demo CA exists in $ca, keeping it"
 else
   mkdir -p "$ca"
