@@ -422,12 +422,8 @@ impl Updater {
     ]));
     let fetched = self.download(client, firmware).and_then(|()| {
       self.request(&pending).map_err(|e| {
-        log::error(&log::line(&[
-          "cannot write the install request: ",
-          &e.kind().to_string(),
-        ]));
         let _ = std::fs::remove_file(self.dir.join(PENDING));
-        Fetch::Disk
+        Fetch::Disk(e.kind())
       })
     });
     let error = match fetched {
@@ -442,7 +438,18 @@ impl Updater {
       }
       Err(Fetch::Call(e @ CallError::Refused(_))) => Some(("4xx", Err(e))),
       Err(Fetch::Call(e)) => Some((client.last_failure().unwrap_or("network"), Err(e))),
-      Err(Fetch::Disk) => Some(("disk", Ok(()))),
+      Err(Fetch::Disk(kind)) => {
+        log::error(&log::line(&[
+          "cannot write the firmware image or its request: ",
+          &kind.to_string(),
+        ]));
+        // A full disk fails the next try the same way, after it fetched the whole image again.
+        if kind == std::io::ErrorKind::StorageFull {
+          self.fail(state, &pending, "no_space");
+          return (true, Ok(()));
+        }
+        Some(("disk", Ok(())))
+      }
     };
     if let Some((code, hold)) = error {
       if !self.spend(state, &pending, "download") {
@@ -488,26 +495,29 @@ impl Updater {
     // An old bundle is never needed again and /data is small: room for one image at a time.
     let _ = std::fs::remove_file(self.dir.join(BUNDLE));
     let part = self.dir.join(BUNDLE_PART);
-    let file = std::fs::File::create(&part).map_err(|_| Fetch::Disk)?;
+    let file = std::fs::File::create(&part).map_err(|e| Fetch::Disk(e.kind()))?;
     let mut out = Hashing {
       file,
       sha: ring::digest::Context::new(&ring::digest::SHA256),
     };
     let fetched = client.download("/firmware", firmware.size, &mut out);
-    let fetched = fetched.and_then(|()| out.file.sync_all().map_err(|_| DownloadError::Write));
+    let fetched = fetched.and_then(|()| {
+      let synced = out.file.sync_all();
+      synced.map_err(|e| DownloadError::Write(e.kind()))
+    });
     if let Err(e) = fetched {
       let _ = std::fs::remove_file(&part);
       return Err(match e {
         DownloadError::Call(e) => Fetch::Call(e),
         DownloadError::Size => Fetch::Mismatch("size"),
-        DownloadError::Write => Fetch::Disk,
+        DownloadError::Write(kind) => Fetch::Disk(kind),
       });
     }
     if hex(out.sha.finish().as_ref()) != firmware.sha256 {
       let _ = std::fs::remove_file(&part);
       return Err(Fetch::Mismatch("sha256"));
     }
-    std::fs::rename(&part, self.dir.join(BUNDLE)).map_err(|_| Fetch::Disk)
+    std::fs::rename(&part, self.dir.join(BUNDLE)).map_err(|e| Fetch::Disk(e.kind()))
   }
 
   /// The pending record first, so a request is never seen without the record that settles it.
@@ -629,7 +639,8 @@ enum Fetch {
   Call(CallError),
   /// The image is not the one the target names.
   Mismatch(&'static str),
-  Disk,
+  /// The image or the install request could not be written.
+  Disk(std::io::ErrorKind),
 }
 
 /// Writes the image to disk and hashes it on the way, so it is read once.

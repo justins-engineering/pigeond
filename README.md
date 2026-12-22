@@ -141,7 +141,8 @@ A target that fails (wrong size or hash, an install that fails, a rollback) is n
 for the same sha256 and `target_version`; a new target, such as the dashboard's re-push, reopens
 it. A download that fails on the network or the backend backs off as any request does, and one
 that fails on the disk is tried again at the next round; either is given up after three tries.
-The download runs inside the round, so a large image delays that round's telemetry.
+A full disk gives the target up at once, as `no_space`. The download runs inside the round, so a
+large image delays that round's telemetry.
 
 Without `update_dir` a firmware target is logged once as not acted on and never reported as
 applied.

@@ -47,8 +47,8 @@ pub enum DownloadError {
   Call(CallError),
   /// The body is not the size asked for.
   Size,
-  /// Writing the body out failed.
-  Write,
+  /// Writing the body out failed, and how.
+  Write(std::io::ErrorKind),
 }
 
 /// A client for one pigeon. Deliberately not `Debug`: it holds the token.
@@ -170,7 +170,9 @@ impl Client {
           return Err(transient(&e));
         }
       };
-      out.write_all(&buf[..n]).map_err(|_| DownloadError::Write)?;
+      out
+        .write_all(&buf[..n])
+        .map_err(|e| DownloadError::Write(e.kind()))?;
       total += n as u64;
     }
     if total != size {

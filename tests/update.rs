@@ -263,6 +263,47 @@ fn a_download_that_keeps_failing_is_given_up() {
 }
 
 #[test]
+fn a_disk_failure_is_retried_within_the_budget() {
+  let dir = scratch("update-disk");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  // The image cannot be created: a directory has its name.
+  let part = dir.join("data").join("bundle.raucb.part");
+  std::fs::create_dir(&part).unwrap();
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "downloading");
+  assert_eq!(m["update_error"], "disk");
+
+  std::fs::remove_dir(&part).unwrap();
+  clock.tick(&mut agent);
+  assert!(dir.join("data").join("install-request").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+}
+
+#[test]
+fn a_full_disk_gives_the_target_up_at_once() {
+  let dir = scratch("update-no-space");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  // Every write to /dev/full fails for lack of space.
+  let part = dir.join("data").join("bundle.raucb.part");
+  std::os::unix::fs::symlink("/dev/full", &part).unwrap();
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  assert!(part.symlink_metadata().is_err());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "no_space");
+}
+
+#[test]
 fn the_new_slot_checks_in_and_reports_the_target() {
   let dir = scratch("update-checkin");
   let dovecote = MockDovecote::start(TOKEN);
