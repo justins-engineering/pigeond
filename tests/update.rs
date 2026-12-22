@@ -1316,6 +1316,39 @@ fn a_request_that_keeps_vanishing_is_given_up() {
 }
 
 #[test]
+fn a_give_up_whose_save_fails_is_settled_again_not_retried() {
+  let dir = scratch("update-lost-unsaved");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  let request = dir.join("data").join("install-request");
+  for _ in 0..2 {
+    std::fs::remove_file(&request).unwrap();
+    clock.tick(&mut agent);
+  }
+  // The third loss spends the budget, and the state file cannot be written that round.
+  std::fs::remove_file(&request).unwrap();
+  let blocker = block_saves(&dir);
+  clock.tick(&mut agent);
+  assert!(
+    dir.join("data").join("pending").exists(),
+    "kept until the give-up is saved"
+  );
+  std::fs::remove_dir(&blocker).unwrap();
+
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 3, "1.1 is not fetched again");
+  assert!(!request.exists());
+  assert!(!dir.join("data").join("pending").exists());
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install_lost");
+}
+
+#[test]
 fn an_install_result_that_cannot_be_read_is_a_failed_install() {
   let dir = scratch("update-result-unreadable");
   let dovecote = MockDovecote::start(TOKEN);

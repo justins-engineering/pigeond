@@ -613,13 +613,15 @@ impl Updater {
     target_version: i32,
     code: &str,
   ) -> bool {
-    let spent = state
+    let attempt = state
       .firmware_attempt
       .as_ref()
-      .filter(|a| a.sha256 == firmware.sha256 && a.target_version == target_version)
-      .map_or(0, |a| a.failures);
-    let failures = spent.saturating_add(1);
-    if failures >= TRY_BUDGET {
+      .filter(|a| a.sha256 == firmware.sha256 && a.target_version == target_version);
+    let failures = attempt.map_or(0, |a| a.failures).saturating_add(1);
+    // A give-up whose save failed is settled again with its files still there: it stays given
+    // up, where a count from 0 would reopen the budget.
+    let spent = attempt.is_some_and(|a| a.error.is_some());
+    if spent || failures >= TRY_BUDGET {
       self.fail(state, firmware, target_version, code);
       return true;
     }
