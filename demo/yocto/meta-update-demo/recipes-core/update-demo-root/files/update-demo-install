@@ -73,7 +73,13 @@ esac
 # Only from a slot the gate marked good in this boot and root's record names good, and never while
 # a slot is on trial. RAUC writes the other slot, so the slot the record names good is never
 # overwritten, and a pigeond on trial, which may be the faulty one, cannot start another install
-# before it has passed.
+# before it has passed. pigeond may ask in the moment between its check-in and the gate's mark,
+# so the gate gets a few seconds to settle the slot before the answer is no.
+i=0
+while [ "$(cat /run/update-demo/good 2>/dev/null)" != "$booted" ] && [ "$i" -lt 10 ]; do
+  sleep 1
+  i=$((i + 1))
+done
 if [ "$(cat /run/update-demo/good 2>/dev/null)" != "$booted" ] ||
   [ "$(cat "$rec/good" 2>/dev/null)" != "$booted" ] || [ -e "$rec/trial" ]; then
   log "refused $version: slot $booted is not recorded good in this boot, or a slot is on trial"
