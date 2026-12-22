@@ -437,44 +437,8 @@ impl Updater {
         Fetch::Disk(e.kind())
       })
     });
-    let code = match fetched {
-      Ok(()) => None,
-      Err(Fetch::Mismatch(code)) => {
-        self.fail(state, firmware, target_version, code);
-        return (true, Ok(()));
-      }
-      // The token or the rate limit: the backend's state, not this image's. Hold, unspent.
-      Err(Fetch::Call(e @ CallError::Retry(Failure::Auth | Failure::RateLimited(_)))) => {
-        return (false, Err(e));
-      }
-      Err(Fetch::Call(CallError::Refused(_))) => Some("4xx"),
-      Err(Fetch::Call(_)) => Some(client.last_failure().unwrap_or("network")),
-      Err(Fetch::Disk(kind)) => {
-        log::error(&log::line(&[
-          "cannot write the firmware image or its request: ",
-          &kind.to_string(),
-        ]));
-        // A full disk fails the next try the same way, after it fetched the whole image again.
-        if kind == std::io::ErrorKind::StorageFull {
-          self.fail(state, firmware, target_version, "no_space");
-          return (true, Ok(()));
-        }
-        Some("disk")
-      }
-    };
-    if let Some(code) = code {
-      log::warn(&log::line(&[
-        "firmware ",
-        &firmware.version,
-        " not downloaded: ",
-        code,
-      ]));
-      // Given up: nothing is left to hold for.
-      if self.spend(state, firmware, target_version, "download") {
-        return (true, Ok(()));
-      }
-      self.set(UpdateState::Downloading, Some(code.to_string()));
-      return (true, Err(CallError::Retry(Failure::Download)));
+    if let Err(e) = fetched {
+      return self.failed_try(client, firmware, target_version, state, e);
     }
     log::info(&log::line(&[
       "firmware ",
@@ -492,6 +456,54 @@ impl Updater {
     self.pending = Some(pending);
     self.set(UpdateState::Installing, None);
     (stale, Ok(()))
+  }
+
+  /// A try that ended without a request: gives the target up, holds without counting the try,
+  /// or counts it. Returns what [`Updater::step`] does.
+  fn failed_try(
+    &mut self,
+    client: &Client,
+    firmware: &Firmware,
+    target_version: i32,
+    state: &mut State,
+    error: Fetch,
+  ) -> (bool, Result<(), CallError>) {
+    let code = match error {
+      Fetch::Mismatch(code) => {
+        self.fail(state, firmware, target_version, code);
+        return (true, Ok(()));
+      }
+      // The token or the rate limit: the backend's state, not this image's. Hold, unspent.
+      Fetch::Call(e @ CallError::Retry(Failure::Auth | Failure::RateLimited(_))) => {
+        return (false, Err(e));
+      }
+      Fetch::Call(CallError::Refused(_)) => "4xx",
+      Fetch::Call(_) => client.last_failure().unwrap_or("network"),
+      Fetch::Disk(kind) => {
+        log::error(&log::line(&[
+          "cannot write the firmware image or its request: ",
+          &kind.to_string(),
+        ]));
+        // A full disk fails the next try the same way, after it fetched the whole image again.
+        if kind == std::io::ErrorKind::StorageFull {
+          self.fail(state, firmware, target_version, "no_space");
+          return (true, Ok(()));
+        }
+        "disk"
+      }
+    };
+    log::warn(&log::line(&[
+      "firmware ",
+      &firmware.version,
+      " not downloaded: ",
+      code,
+    ]));
+    // Given up: nothing is left to hold for.
+    if self.spend(state, firmware, target_version, "download") {
+      return (true, Ok(()));
+    }
+    self.set(UpdateState::Downloading, Some(code.to_string()));
+    (true, Err(CallError::Retry(Failure::Download)))
   }
 
   /// A `firmware` key this step cannot read: nothing to fetch, and nothing reported as done.
