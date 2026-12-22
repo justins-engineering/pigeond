@@ -1316,6 +1316,22 @@ fn a_request_that_keeps_vanishing_is_given_up() {
 }
 
 #[test]
+fn a_restart_between_start_overs_does_not_reopen_the_budget() {
+  let dir = scratch("update-lost-restarts");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  // A daemon restarted after every lost request has only the state file to count with.
+  let request = dir.join("data").join("install-request");
+  for _ in 0..3 {
+    std::fs::remove_file(&request).unwrap();
+    update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  }
+  assert_eq!(downloads(&dovecote), 3);
+  assert!(!request.exists());
+}
+
+#[test]
 fn a_give_up_whose_save_fails_is_settled_again_not_retried() {
   let dir = scratch("update-lost-unsaved");
   let dovecote = MockDovecote::start(TOKEN);
