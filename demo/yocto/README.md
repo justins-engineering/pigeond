@@ -54,7 +54,7 @@ kept in `~/.cache/linux-update-demo/yocto/out/<version>/`.
 
 ```bash
 ./run-qemu.sh --fresh                                       # a new copy of the 1.0 disk
-DEMO_CONSOLE=console.log ./run-qemu.sh                      # serial console to a file
+DEMO_CONSOLE=~/.cache/linux-update-demo/run/console.log ./run-qemu.sh    # console to a file
 ./ssh.sh rauc status
 ```
 
