@@ -10,7 +10,7 @@
 //!
 //! - `bundle.raucb`: the image, written as `bundle.raucb.part` and renamed once it checks out.
 //! - `pending`: pigeond's own record of the install it asked for, written before the request.
-//! - `install-request`: `{"version","size","sha256","path"}`, for the installer.
+//! - `install-request`: `{"version","size","sha256"}` of that bundle, for the installer.
 //! - `install-result`: `{"ok":true}` or `{"ok":false,"error":"<short>"}`, from the installer.
 //!
 //! A requested install is waited on until the installer answers or the device reboots, with
@@ -136,14 +136,6 @@ struct Pending {
   target_version: i32,
   from_slot: String,
   boot_id: String,
-}
-
-#[derive(Serialize)]
-struct Request<'a> {
-  version: &'a str,
-  size: u64,
-  sha256: &'a str,
-  path: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -530,14 +522,7 @@ impl Updater {
     }
     let bytes = serde_json::to_vec(pending).map_err(std::io::Error::other)?;
     write_atomic(&self.dir.join(PENDING), &bytes)?;
-    let bundle = self.dir.join(BUNDLE);
-    let request = Request {
-      version: &pending.firmware.version,
-      size: pending.firmware.size,
-      sha256: &pending.firmware.sha256,
-      path: bundle.to_str().unwrap_or_default(),
-    };
-    let bytes = serde_json::to_vec(&request).map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec(&pending.firmware).map_err(std::io::Error::other)?;
     write_atomic(&self.dir.join(REQUEST), &bytes)
   }
 

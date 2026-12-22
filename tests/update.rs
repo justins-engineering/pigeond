@@ -53,7 +53,7 @@ fn install(dir: &Path, ok: bool) {
   let data = dir.join("data");
   let request: serde_json::Value =
     serde_json::from_slice(&std::fs::read(data.join("install-request")).unwrap()).unwrap();
-  let bundle = std::fs::read(request["path"].as_str().unwrap()).unwrap();
+  let bundle = std::fs::read(data.join("bundle.raucb")).unwrap();
   assert_eq!(sha256(&bundle), request["sha256"]);
   assert_eq!(bundle.len() as u64, request["size"].as_u64().unwrap());
   let result = if ok {
@@ -123,11 +123,7 @@ fn a_good_image_is_downloaded_checked_and_requested() {
   assert!(!data.join("bundle.raucb.part").exists());
   let request: serde_json::Value =
     serde_json::from_slice(&std::fs::read(data.join("install-request")).unwrap()).unwrap();
-  assert_eq!(
-    request,
-    serde_json::json!({"version": "1.1", "size": bytes.len(), "sha256": sha256(&bytes),
-      "path": data.join("bundle.raucb").to_str().unwrap()})
-  );
+  assert_eq!(request, firmware("1.1", bytes.len(), &sha256(&bytes)));
   let pending: serde_json::Value =
     serde_json::from_slice(&std::fs::read(data.join("pending")).unwrap()).unwrap();
   assert_eq!(pending["from_slot"], "A");
