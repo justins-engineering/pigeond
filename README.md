@@ -70,7 +70,7 @@ so they are left out rather than reported as done.
 | `boot_id` | first 8 characters of the kernel boot id |
 | `agent_version` | this build |
 | `applied_version` | last cleanly applied `target_version`, or `none` |
-| `apply_state`, `apply_error` | `none`, `ok` or `error` with a short code |
+| `apply_state`, `apply_error` | `none`, `ok` or `error`, and the error's short code or `none` |
 | `redis` | `ok` or `down`, from a `PING` |
 | `fw_version` | the running bundle's version, or `unknown` |
 | `fw_slot` | `rauc.slot` from the kernel command line |
@@ -189,12 +189,12 @@ What telemetry reads:
 
 | `update_state` | `update_error` | |
 |---|---|---|
-| `idle` | | the target names no firmware |
-| `downloading` | | a `401` or a `429` on the image; the try waits and is not spent |
+| `idle` | `none` | the target names no firmware |
+| `downloading` | `none` | a `401` or a `429` on the image; the try waits and is not spent |
 | `downloading` | `4xx`, `5xx`, `redirect`, `dns`, `connect`, `timeout`, `tls`, `protocol`, `body`, `network`, `other`, `disk` | a try failed and the next one waits |
-| `installing` | | the install is requested, or the new slot booted and has not checked in |
-| `awaiting_reboot` | | the installer answered `{"ok":true}` |
-| `confirmed` | | the target's firmware runs on a slot that checked in |
+| `installing` | `none` | the install is requested, or the new slot booted and has not checked in |
+| `awaiting_reboot` | `none` | the installer answered `{"ok":true}` |
+| `confirmed` | `none` | the target's firmware runs on a slot that checked in |
 | `rolled_back` | `rolled_back` | the bootloader went back to the old slot |
 | `failed` | `size`, `sha256` | the download is not the image the target names |
 | `failed` | `download` | three tries failed, the last one a download |

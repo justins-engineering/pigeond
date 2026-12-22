@@ -1210,7 +1210,7 @@ fn a_return_to_the_slot_that_checked_in_reads_done_again() {
   let m = metrics(&dovecote);
   assert_eq!(m["fw_version"], "1.1");
   assert_eq!(m["update_state"], "confirmed");
-  assert!(m.get("update_error").is_none());
+  assert_eq!(m["update_error"], "none", "the rollback's error is cleared");
   assert_eq!(downloads(&dovecote), 1, "1.1 is not fetched while it runs");
 }
 

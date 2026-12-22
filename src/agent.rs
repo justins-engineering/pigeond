@@ -331,14 +331,15 @@ impl Agent {
       "applied_version",
       applied.unwrap_or_else(|| "none".to_string()),
     );
-    match &self.apply_status {
-      ApplyStatus::None => put("apply_state", "none".to_string()),
-      ApplyStatus::Ok => put("apply_state", "ok".to_string()),
-      ApplyStatus::Error(code) => {
-        put("apply_state", "error".to_string());
-        put("apply_error", code.clone());
-      }
-    }
+    // An error key is sent with every reading: the backend keeps each key's last value, so a
+    // key left out would go on showing an error that has passed.
+    let (apply_state, apply_error) = match &self.apply_status {
+      ApplyStatus::None => ("none", "none"),
+      ApplyStatus::Ok => ("ok", "none"),
+      ApplyStatus::Error(code) => ("error", code.as_str()),
+    };
+    put("apply_state", apply_state.to_string());
+    put("apply_error", apply_error.to_string());
     if let Some(update) = &self.update {
       let running = update.running(&self.state);
       let version = running.map_or("unknown", |f| f.version.as_str());
@@ -348,9 +349,7 @@ impl Agent {
       }
       let (state, error) = update.status();
       put("update_state", state.as_str().to_string());
-      if let Some(error) = error {
-        put("update_error", error.to_string());
-      }
+      put("update_error", error.unwrap_or("none").to_string());
     }
     if let Some((key, value)) = self.apply.health() {
       put(key, value.to_string());

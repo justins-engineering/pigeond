@@ -61,7 +61,7 @@ fn a_reading_carries_uptime_the_apply_state_and_sign_health() {
   assert_eq!(m["apply_state"], "ok");
   assert_eq!(m["redis"], "ok");
   assert_eq!(m["brightness"], "80");
-  assert!(m.get("apply_error").is_none());
+  assert_eq!(m["apply_error"], "none");
   assert!(redis.pings() >= 1);
 }
 
