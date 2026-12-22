@@ -532,7 +532,7 @@ impl Updater {
   }
 
   fn download(&self, client: &Client, firmware: &Firmware) -> Result<(), Fetch> {
-    // An old bundle is never needed again and /data is small: room for one image at a time.
+    // An old bundle is never needed again, and update_dir need hold only one image at a time.
     let _ = std::fs::remove_file(self.dir.join(BUNDLE));
     let part = self.dir.join(BUNDLE_PART);
     let file = std::fs::File::create(&part).map_err(|e| Fetch::Disk(e.kind()))?;

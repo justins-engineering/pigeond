@@ -1,5 +1,5 @@
-//! One round of the daemon's loop: poll the shadow, apply a new target, report it back, then
-//! send telemetry and the daemon's own log.
+//! One round of the daemon's loop: poll the shadow, apply a new target, report it back, act on
+//! a firmware target, then send telemetry and the daemon's own log.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
