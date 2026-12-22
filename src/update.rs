@@ -103,7 +103,7 @@ pub fn target(target_config: &str) -> Target {
   let Some(firmware) = value.get("firmware").filter(|f| !f.is_null()) else {
     return Target::None;
   };
-  let Ok(firmware) = serde_json::from_value::<Firmware>(firmware.clone()) else {
+  let Ok(firmware) = Firmware::deserialize(firmware) else {
     return Target::Invalid;
   };
   let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
