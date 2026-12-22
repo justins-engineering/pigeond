@@ -18,6 +18,8 @@ pub enum Failure {
   RateLimited(Option<u64>),
   /// A network error, a `5xx`, or any other answer worth retrying soon.
   Transient,
+  /// A firmware download that did not complete and has tries left.
+  Download,
 }
 
 /// First hold after a `401`.
@@ -26,6 +28,11 @@ pub const AUTH_FIRST_SECS: u64 = 60;
 pub const AUTH_MAX_SECS: u64 = 15 * 60;
 /// First hold after a transient failure.
 pub const TRANSIENT_FIRST_SECS: u64 = 5;
+/// First hold after a failed firmware download. Every try fetches the whole image and the tries
+/// are few, so they are spread over minutes: an outage of seconds must not spend them all.
+pub const DOWNLOAD_FIRST_SECS: u64 = 60;
+/// Longest hold after repeated failed downloads.
+pub const DOWNLOAD_MAX_SECS: u64 = 15 * 60;
 /// Longest `Retry-After` honoured; a larger value is a server fault, not a plan.
 pub const RETRY_AFTER_MAX_SECS: u64 = 3600;
 
@@ -34,6 +41,7 @@ pub const RETRY_AFTER_MAX_SECS: u64 = 3600;
 pub struct Backoff {
   auth_failures: u32,
   transient_failures: u32,
+  download_failures: u32,
 }
 
 impl Backoff {
@@ -52,6 +60,11 @@ impl Backoff {
         return Duration::from_millis(spread(hold, hold, rng));
       }
       Failure::RateLimited(Some(secs)) => secs.clamp(1, RETRY_AFTER_MAX_SECS),
+      Failure::Download => {
+        let hold = doubled(DOWNLOAD_FIRST_SECS, self.download_failures).min(DOWNLOAD_MAX_SECS);
+        self.download_failures = self.download_failures.saturating_add(1);
+        hold
+      }
       Failure::RateLimited(None) | Failure::Transient => {
         let cap = interval_secs.max(TRANSIENT_FIRST_SECS);
         let hold = doubled(TRANSIENT_FIRST_SECS, self.transient_failures).min(cap);
@@ -152,6 +165,20 @@ mod tests {
     let floors = [5.0, 10.0, 20.0, 30.0, 30.0];
     for floor in floors {
       let hold = secs(b.on_failure(Failure::Transient, 30, &mut rng));
+      assert!(
+        hold >= floor && hold <= floor * 1.5,
+        "{hold} outside {floor}..1.5x"
+      );
+    }
+  }
+
+  #[test]
+  fn download_holds_double_from_a_minute_whatever_the_interval() {
+    let mut rng = Rng::seeded(5);
+    let mut b = Backoff::default();
+    let floors = [60.0, 120.0, 240.0, 480.0, 900.0, 900.0];
+    for floor in floors {
+      let hold = secs(b.on_failure(Failure::Download, 5, &mut rng));
       assert!(
         hold >= floor && hold <= floor * 1.5,
         "{hold} outside {floor}..1.5x"

@@ -44,6 +44,8 @@ USERADD_PARAM:${PN} = "--system --home-dir /var/lib/pigeond --no-create-home \
                        --shell /sbin/nologin --user-group pigeond"
 
 SYSTEMD_SERVICE:${PN} = "pigeond.service pigeond-token.path"
+# The systemd class packages only the units named above, not the one the path unit starts.
+FILES:${PN} += "${systemd_system_unitdir}/pigeond-token.service"
 
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"

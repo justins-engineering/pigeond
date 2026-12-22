@@ -67,8 +67,9 @@ fn main() {
     Rng::from_os(),
   );
   // Signs at one site boot together after a power cut. A random start inside one interval keeps
-  // them out of step, which matters most when their tokens expired together.
-  if !once {
+  // them out of step, which matters most when their tokens expired together. A pending install
+  // does not wait: a new slot has to check in before the gate's wait runs out.
+  if !once && !agent.install_pending() {
     let interval_ms = agent.interval_secs().saturating_mul(1000);
     let start = Duration::from_millis(Rng::from_os().below(interval_ms));
     let secs = start.as_secs().to_string();

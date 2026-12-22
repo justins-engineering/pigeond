@@ -6,7 +6,15 @@ the binary does not care which libc the image carries. Prebuilt for x86-64 and A
 hard float), which also covers the `armv7ve` tunes (Cortex-A7, A15); the recipe skips itself on
 any other machine.
 
-Not yet built under BitBake: the recipe is a skeleton until the target's Yocto release is known.
+Built under BitBake only on Wrynose (Yocto 6.0), and only with two overrides in a bbappend,
+because Wrynose refuses the recipe's own `UNPACKDIR`:
+
+```
+UNPACKDIR = "${WORKDIR}/sources"
+LIC_FILES_CHKSUM = "file://${UNPACKDIR}/LICENSE;md5=eb1e647870add0502f8f010b19de32af"
+```
+
+No other release named in `conf/layer.conf` has been built.
 
 ## Use
 
@@ -35,7 +43,7 @@ PIGEOND_SHA256 = "<the .sha256 the build script wrote for this machine's tarball
 | `/etc/pigeond/pigeond.toml` | 0644 | template, a conffile |
 
 and the system user and group `pigeond` (the `useradd` class). The state file lives in
-`/var/lib/pigeond/`, made by the unit's `StateDirectory=`.
+`/var/lib/pigeond/`, made by the unit's `StateDirectory=`, or in `update_dir` when that is set.
 
 ## Provisioning a sign
 
@@ -52,3 +60,7 @@ start, so nothing short of a restart picks up a new one.
 
 Then add the sign software's own unit to `After=` in the service (a drop-in works), and the
 Redis socket's group to `SupplementaryGroups=` if the socket is not world-writable.
+
+An A/B image that takes firmware updates replaces `/etc` with the slot, so there the endpoint and
+the token go on storage both slots share, and the unit needs a drop-in. See Firmware updates in
+the [top-level README](../README.md#firmware-updates).

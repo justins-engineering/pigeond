@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{scratch, MockRedis};
+use common::MockRedis;
 use pigeond::apply::{plan, Apply, RedisApply};
 
 #[test]
@@ -49,7 +49,12 @@ fn a_refused_write_is_an_error_and_discards() {
 
 #[test]
 fn health_pings_over_a_unix_socket() {
-  let dir = scratch("redis-unix");
+  // A socket's path has to fit in 108 bytes, which a deep target directory does not leave, so
+  // this one goes under the system temp dir.
+  let mut name = String::from("pigeond-test-");
+  name.push_str(&std::process::id().to_string());
+  let dir = std::env::temp_dir().join(name);
+  std::fs::create_dir_all(&dir).unwrap();
   let redis = MockRedis::unix(&dir.join("redis.sock"));
   let mut apply = RedisApply {
     addr: redis.addr.clone(),
@@ -64,4 +69,5 @@ fn health_pings_over_a_unix_socket() {
   let plan = plan(r#"{"ipd_layout":{}}"#).unwrap();
   let tables: Vec<_> = plan.tables.iter().collect();
   assert_eq!(gone.apply(&tables).unwrap_err().0, "redis_down");
+  let _ = std::fs::remove_dir_all(&dir);
 }

@@ -3,8 +3,9 @@
 //! Defined here rather than imported from the backend's `capsules` crate: capsules carries the
 //! backend's AGPL licence and a lockfile that needs Rust 1.89, while this client must build on
 //! older Yocto toolchains and ships inside other vendors' images. The paired definitions are
-//! `capsules::PigeonShadow`, `PigeonShadowReportRequest`, `TelemetryBatch` and the `MAX_*`
-//! caps; the PidgeIoT repository's `docs/api.md` is the authority when the two disagree.
+//! `capsules::PigeonShadow`, `PigeonShadowReportRequest`, `TelemetryBatch`, `FirmwareTarget`
+//! and the `MAX_*` caps; the PidgeIoT repository's `docs/api.md` is the authority when the two
+//! disagree.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,6 +32,21 @@ pub struct ShadowReport<'a> {
   pub current_config: &'a serde_json::Value,
   /// The `target_version` applied.
   pub current_version: i32,
+}
+
+/// `target_config.firmware`: the image the pigeon should run, served at
+/// `GET <endpoint>/firmware`. Reported back in `current_config.firmware` for the bundle the
+/// running slot was installed from. Pairs with `capsules::FirmwareTarget`. Also written as the
+/// install request, and kept in the update records both slots' builds read, where a field added
+/// here needs a serde default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Firmware {
+  /// The catalog's label for the image.
+  pub version: String,
+  /// Bytes in the image.
+  pub size: u64,
+  /// The image's sha256, 64 lowercase hex digits.
+  pub sha256: String,
 }
 
 /// `POST <endpoint>/telemetry`, batch form.
