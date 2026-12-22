@@ -42,6 +42,8 @@ const REQUEST: &str = "install-request";
 const RESULT: &str = "install-result";
 /// Longest installer error kept for telemetry; the installer's own log has the rest.
 const MAX_INSTALL_ERROR_BYTES: usize = 64;
+/// Longest firmware version taken. Every reading carries it as `fw_version`.
+const MAX_VERSION_BYTES: usize = 64;
 
 /// Where an update stands, as the `update_state` telemetry key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,10 @@ pub enum Target {
 
 /// Reads `firmware` from a target config's text. A config that is not a JSON object names no
 /// firmware here; the table apply refuses it on its own.
+///
+/// The backend takes any text as `version`, so the rule is set here: 1 to 64 printable ASCII
+/// characters, no space and no slash. The version goes as it is into log lines, telemetry and
+/// the installer's records, so the installer has to take the same set.
 pub fn target(target_config: &str) -> Target {
   let Ok(value) = serde_json::from_str::<serde_json::Value>(target_config) else {
     return Target::None;
@@ -102,7 +108,10 @@ pub fn target(target_config: &str) -> Target {
   };
   let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
   let sha_ok = firmware.sha256.len() == 64 && firmware.sha256.bytes().all(hex);
-  if firmware.version.is_empty() || firmware.size == 0 || !sha_ok {
+  let plain = |b: u8| b.is_ascii_graphic() && b != b'/';
+  let version = &firmware.version;
+  let version_ok = (1..=MAX_VERSION_BYTES).contains(&version.len()) && version.bytes().all(plain);
+  if !version_ok || firmware.size == 0 || !sha_ok {
     return Target::Invalid;
   }
   Target::Firmware(firmware)
@@ -722,6 +731,21 @@ mod tests {
     assert_eq!(target(&upper), Target::Invalid);
     let empty = text.replace("\"size\":4", "\"size\":0");
     assert_eq!(target(&empty), Target::Invalid);
+  }
+
+  #[test]
+  fn a_version_is_a_short_plain_label() {
+    let with = |version: &str| {
+      let firmware = serde_json::json!({"version": version, "size": 4, "sha256": SHA});
+      target(&serde_json::json!({"firmware": firmware}).to_string())
+    };
+    for version in ["0.1.0+0", "v2_rc-1~b", &"1".repeat(64)] {
+      assert!(matches!(with(version), Target::Firmware(_)), "{version}");
+    }
+    let forged = "1.1\n<3>token refused";
+    for version in ["", "1.1 rc1", "1/1", forged, "1.1\u{e9}", &"1".repeat(65)] {
+      assert_eq!(with(version), Target::Invalid, "{version:?}");
+    }
   }
 
   #[test]
