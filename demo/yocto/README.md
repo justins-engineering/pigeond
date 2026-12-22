@@ -72,12 +72,13 @@ The image runs [pigeond](../../README.md) unprivileged with root units beside it
 - `update-demo-install.path` runs the installer when pigeond writes
   `/data/pigeond/install-request`. It installs `/data/pigeond/bundle.raucb` with RAUC, whatever
   the request names, writes `install-result` and reboots. RAUC's signature check against the
-  demo CA is what allows an install. It takes a request only on a slot the gate has marked good
-  in this boot and root's record names good, with no slot on trial. It waits up to 10 s for the
-  gate to get there and refuses any other as `not_settled`. pigeond may put anything at a name
-  in its folder, so the installer never opens or writes a file there by path: it moves the
-  bundle into its own folder and refuses it unless it is a regular file pigeond made, and hands
-  the result over by rename.
+  demo CA is what allows an install. A request is refused as `bad_request` unless it holds a
+  version pigeond would take, written without spaces as `"version":"1.1"`. The installer takes
+  one only on a slot the gate has marked good in this boot and root's record names good, with
+  no slot on trial. It waits up to 10 s for the gate to get there and refuses any other as
+  `not_settled`. pigeond may put anything at a name in its folder, so the installer never opens
+  or writes a file there by path: it moves the bundle into its own folder and refuses it unless
+  it is a regular file pigeond made, and hands the result over by rename.
 - `update-demo-gate.service` keeps the booted slot or sends the device back. A slot is on trial
   when root's record of an install names it: it waits 90 s (`GATE_WAIT_SECS`) for pigeond to
   check in from it; without that, the gate reboots and GRUB returns to the slot it came from,

@@ -55,7 +55,8 @@ rm -f "$rec/request"
 version=
 read_ok=0
 if ln "$request" "$rec/request" 2>/dev/null && pigeond_file "$rec/request"; then
-  # For the record only. The second sed undoes the escapes of a JSON string.
+  # Used only in root's records, which need a plain label, and matched in the compact form
+  # pigeond writes. The second sed undoes the escapes of a JSON string.
   version=$(dd if="$rec/request" bs=512 count=1 2>/dev/null |
     sed -n 's/.*"version":"\([^"\\]*\(\\.[^"\\]*\)*\)".*/\1/p' |
     sed 's/\\\(.\)/\1/g')
