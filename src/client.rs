@@ -137,7 +137,7 @@ impl Client {
     let mut response = request.call().map_err(|e| transient(&e))?;
     let status = response.status().as_u16();
     if !(200..=299).contains(&status) {
-      return Err(DownloadError::Call(self.refusal(&response, status)));
+      return Err(DownloadError::Call(self.status_error(&response, status)));
     }
     let length = response
       .headers()
@@ -206,12 +206,12 @@ impl Client {
         self.last_failure.set(Some(kind(&e)));
         CallError::Retry(Failure::Transient)
       }),
-      _ => Err(self.refusal(&response, status)),
+      _ => Err(self.status_error(&response, status)),
     }
   }
 
   /// The error an answer outside `2xx` stands for, naming a redirect or a `5xx` as the failure.
-  fn refusal(&self, response: &ureq::http::Response<ureq::Body>, status: u16) -> CallError {
+  fn status_error(&self, response: &ureq::http::Response<ureq::Body>, status: u16) -> CallError {
     match status {
       300..=399 => self.last_failure.set(Some("redirect")),
       500.. => self.last_failure.set(Some("5xx")),
