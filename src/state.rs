@@ -139,10 +139,16 @@ pub fn digest(bytes: &[u8]) -> String {
     hash ^= u64::from(b);
     hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
   }
+  hex(&hash.to_be_bytes())
+}
+
+/// `bytes` as lowercase hex digits.
+pub(crate) fn hex(bytes: &[u8]) -> String {
   const HEX: &[u8; 16] = b"0123456789abcdef";
-  let mut out = String::with_capacity(16);
-  for shift in (0..16).rev() {
-    out.push(HEX[((hash >> (shift * 4)) & 0xf) as usize] as char);
+  let mut out = String::with_capacity(bytes.len() * 2);
+  for &b in bytes {
+    out.push(HEX[usize::from(b >> 4)] as char);
+    out.push(HEX[usize::from(b & 0xf)] as char);
   }
   out
 }

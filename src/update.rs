@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::backoff::Failure;
 use crate::client::{CallError, Client, DownloadError};
 use crate::log;
-use crate::state::{write_atomic, FirmwareAttempt, SlotFirmware, State};
+use crate::state::{hex, write_atomic, FirmwareAttempt, SlotFirmware, State};
 use crate::wire::Firmware;
 
 const BUNDLE: &str = "bundle.raucb";
@@ -729,16 +729,6 @@ fn touch(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
   }
   std::fs::File::create(path).map(|_| ())
-}
-
-fn hex(bytes: &[u8]) -> String {
-  const HEX: &[u8; 16] = b"0123456789abcdef";
-  let mut out = String::with_capacity(bytes.len() * 2);
-  for &b in bytes {
-    out.push(HEX[usize::from(b >> 4)] as char);
-    out.push(HEX[usize::from(b & 0xf)] as char);
-  }
-  out
 }
 
 #[cfg(test)]
