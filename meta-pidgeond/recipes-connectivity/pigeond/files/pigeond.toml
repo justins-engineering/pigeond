@@ -28,6 +28,7 @@ endpoint = "https://api.pidgeiot.com/device/pigeons/<pigeon_id>"
 #state_file = "/var/lib/pigeond/state.json"
 
 # A/B firmware updates through a root installer: where the image, the install request and, unless
-# state_file says otherwise, the state file go. Must survive a slot change. The unit then needs a
-# drop-in with ReadWritePaths= for it and RuntimeDirectory=pigeond (see the README).
+# state_file says otherwise, the state file go. An absolute path that must survive a slot change.
+# The unit then needs a drop-in with ReadWritePaths= for it and RuntimeDirectory=pigeond (see the
+# README).
 #update_dir = "/data/pigeond"

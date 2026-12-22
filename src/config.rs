@@ -45,8 +45,8 @@ pub struct Config {
   /// When set, `key=value` lines read from this file ride along with every telemetry reading.
   pub health_file: Option<PathBuf>,
   /// When set, firmware targets are downloaded here and handed to the root installer; see
-  /// [`crate::update`]. It must survive a slot change, and holds the state file unless
-  /// `state_file` names another.
+  /// [`crate::update`]. An absolute path that must survive a slot change; it holds the state
+  /// file unless `state_file` names another.
   pub update_dir: Option<PathBuf>,
   /// Where the running slot is read. Not a file key: the kernel's, moved only by tests.
   pub cmdline_file: PathBuf,
@@ -101,7 +101,15 @@ impl Config {
         "redis" => redis = parse_redis(&value.string().map_err(at)?).map_err(at)?,
         "redis_notify_channel" => redis_notify_channel = Some(value.string().map_err(at)?),
         "health_file" => health_file = Some(PathBuf::from(value.string().map_err(at)?)),
-        "update_dir" => update_dir = Some(PathBuf::from(value.string().map_err(at)?)),
+        "update_dir" => {
+          // The root units find these files at a fixed place, whatever directory the daemon
+          // runs in.
+          let dir = PathBuf::from(value.string().map_err(at)?);
+          if !dir.is_absolute() {
+            return Err(at("update_dir must be an absolute path"));
+          }
+          update_dir = Some(dir);
+        }
         _ => return Err(at("unknown key")),
       }
     }
@@ -356,6 +364,8 @@ mod tests {
     assert!(with("apply = \"xml\"\n").is_err());
     assert!(with("redis = \"localhost\"\n").is_err());
     assert!(with("pigeon_id = \"other\"\n").is_err());
+    assert!(with("update_dir = \"data/pigeond\"\n").is_err());
+    assert!(with("update_dir = \"\"\n").is_err());
     assert!(with("endpoint\n").is_err());
     assert!(Config::parse("endpoint = \"https://x/device/pigeons/\"\n", false).is_err());
     assert!(Config::parse("endpoint = \"https://x/pigeons/abc\"\n", false).is_err());
