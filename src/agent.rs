@@ -501,8 +501,9 @@ impl Agent {
       let config = plan(config).map_or_else(|_| serde_json::json!({}), |p| p.applied);
       answer = self.report(&config, report_version(shadow, done));
     }
-    // A 429 still came from the backend with the token accepted, which is all the check-in
-    // vouches for, and a paused account answers every report with one. The round holds for it.
+    // A 429 is the backend answering, and this round's poll already got through with the same
+    // token. That is all the check-in vouches for, and an account over its allowance answers
+    // every report with one. The round holds for it.
     if !matches!(
       answer,
       Ok(()) | Err(CallError::Retry(Failure::RateLimited(_)))
