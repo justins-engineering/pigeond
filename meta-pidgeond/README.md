@@ -6,8 +6,8 @@ the binary does not care which libc the image carries. Prebuilt for x86-64 and A
 hard float), which also covers the `armv7ve` tunes (Cortex-A7, A15); the recipe skips itself on
 any other machine.
 
-Built under BitBake only on Wrynose (Yocto 6.0), the release the update demo pins, and only with
-two overrides from the demo's bbappend, because Wrynose refuses the recipe's own `UNPACKDIR`:
+Built under BitBake only on Wrynose (Yocto 6.0), and only with two overrides in a bbappend,
+because Wrynose refuses the recipe's own `UNPACKDIR`:
 
 ```
 UNPACKDIR = "${WORKDIR}/sources"
