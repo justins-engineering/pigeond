@@ -16,9 +16,9 @@
 //! The size and sha256 check proves only that the download is the image the target names: both
 //! values come from the backend that serves it. Whether a bundle may run is the installer's to
 //! decide, by the bundle's signature, and it takes `bundle.raucb` by its fixed name, since
-//! pigeond can write anything in `update_dir`, the request included. The root side also writes
-//! the result before it removes the request, removes a request left from before a boot, and
-//! marks a slot good only after the checked-in file appears.
+//! pigeond can write anything in `update_dir`, the request included. The root side also renames
+//! the result into place, readable, before it removes the request, removes a request left from
+//! before a boot, and marks a slot good only after the checked-in file appears.
 //!
 //! A requested install is waited on until the installer answers or the device reboots, with
 //! no deadline: pigeond cannot tell a request nobody took from an install still writing the

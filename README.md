@@ -172,7 +172,8 @@ The root units decide what runs, and pigeond relies on them to:
 - Take `bundle.raucb` by its fixed name and trust nothing else in `update_dir`, the request
   included: pigeond can write anything there.
 - Take the same `version` set as step 1, or a target pigeond accepts fails at the install.
-- Write `install-result` before removing `install-request`.
+- Write `install-result` somewhere else and rename it into `update_dir`, readable by `pigeond`,
+  before removing `install-request`. A result pigeond cannot read or parse is a failed install.
 - Remove an `install-request` left from before a boot, before anything acts on it. pigeond
   gives that install up as `install_interrupted` and removes its bundle.
 - Mark a new slot good only once `/run/pigeond/checked-in` exists, and wait for it long enough
