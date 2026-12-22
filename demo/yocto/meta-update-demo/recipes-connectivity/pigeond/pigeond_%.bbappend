@@ -32,8 +32,6 @@ do_install:append() {
   install -m 0644 ${UNPACKDIR}/update-demo.toml ${D}${sysconfdir}/pigeond/pigeond.toml
 }
 
-# The systemd class packages only the units SYSTEMD_SERVICE names; the stock recipe leaves out the
-# one its path unit runs.
-FILES:${PN} += "${systemd_system_unitdir}/pigeond-token.service \
-                ${systemd_system_unitdir}/pigeond.service.d \
+# The systemd class packages unit files, not the folders of their drop-ins.
+FILES:${PN} += "${systemd_system_unitdir}/pigeond.service.d \
                 ${systemd_system_unitdir}/pigeond-token.path.d"
