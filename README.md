@@ -1,9 +1,10 @@
 # pigeond
 
 A PidgeIoT pigeon for embedded Linux. One small daemon per sign: it polls the pigeon's shadow
-over HTTPS, writes a new target config into the sign's Redis, reports the applied config back,
-and sends telemetry and its own warnings. It speaks the same device contract as the Zephyr
-`pigeon` library; the PidgeIoT repository's `docs/api.md` (Device API) is the authority.
+over HTTPS, writes a new target config into the sign's Redis, hands a new firmware image to a
+root installer, reports what runs back, and sends telemetry and its own warnings. It speaks the
+same device contract as the Zephyr `pigeon` library; the PidgeIoT repository's `docs/api.md`
+(Device API) is the authority.
 
 
 ## Licence
@@ -14,7 +15,8 @@ AGPL-3.0-only, the same licence as PidgeIoT and its `capsules` crate (the owner'
 The wire shapes in `src/wire.rs` are copied rather than imported from `capsules` because its
 lockfile needs Rust 1.89, which older Yocto toolchains do not carry; copying a dozen fields keeps
 this lockfile at Rust 1.85. The paired definitions are `capsules::PigeonShadow`,
-`PigeonShadowReportRequest`, `TelemetryBatch` and the `MAX_*` caps; change both sides together.
+`PigeonShadowReportRequest`, `TelemetryBatch`, `FirmwareTarget` and the `MAX_*` caps; change both
+sides together.
 
 ## What it does
 
@@ -96,8 +98,9 @@ message, batched or not.
 Every hold adds up to half again at random, an auth hold up to a whole floor again, and the first
 round after start waits a random part of one interval. The failed-auth limit is 10 a minute per
 source address, and signs behind one NAT that were provisioned together also expire together:
-without the jitter they would retry in step and lock the site out. No failure clears config,
-state or token.
+without the jitter they would retry in step and lock the site out. With a firmware install
+pending the first round runs at once, since a new slot is on its gate's clock. No failure clears
+config, state or token.
 
 Tokens expire a year after they are minted, and there is no device route to rotate one yet, so
 a token file has to be replaced before then.
