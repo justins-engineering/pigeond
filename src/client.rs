@@ -12,8 +12,11 @@ pub const USER_AGENT: &str = concat!("pigeond/", env!("CARGO_PKG_VERSION"));
 /// firmware image goes to disk through [`Client::download`] instead.
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// The slowest transfer a download is given time for, on top of [`REQUEST_TIMEOUT`]: a weak
-/// cellular link still finishes, and only a stalled one times out.
+/// The longest a download waits on one read before the link counts as stalled. Above
+/// [`REQUEST_TIMEOUT`], since the try it ends starts the image over.
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// The slowest transfer a download is given time for, on top of [`REQUEST_TIMEOUT`]: the ceiling
+/// for a weak cellular link that keeps sending. A stall is cut by [`DOWNLOAD_READ_TIMEOUT`].
 const MIN_DOWNLOAD_BYTES_PER_SEC: u64 = 16 * 1024;
 /// Read and written per step of a download.
 const DOWNLOAD_CHUNK_BYTES: usize = 16 * 1024;
@@ -114,7 +117,8 @@ impl Client {
 
   /// `GET <endpoint><path>`, streaming a body of exactly `size` bytes into `out`. No `Range`
   /// header, so one request carries the whole object and the per-request rate limit never
-  /// comes into it. The timeout grows with `size`.
+  /// comes into it. A read that waits a minute ends it as stalled, and the whole transfer has a
+  /// time that grows with `size`.
   pub fn download(&self, path: &str, size: u64, out: &mut dyn Write) -> Result<(), DownloadError> {
     let timeout = REQUEST_TIMEOUT + Duration::from_secs(size / MIN_DOWNLOAD_BYTES_PER_SEC);
     let request = self
@@ -123,6 +127,7 @@ impl Client {
       .header("Authorization", &self.authorization)
       .config()
       .timeout_global(Some(timeout))
+      .timeout_per_read(Some(DOWNLOAD_READ_TIMEOUT))
       .build();
     self.last_failure.set(None);
     let transient = |e: &ureq::Error| {

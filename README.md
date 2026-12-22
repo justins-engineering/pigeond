@@ -114,7 +114,8 @@ update rolls back.
 1. A `target_config.firmware` of `{version, size, sha256}` that the running slot does not run is
    fetched whole with one `GET <endpoint>/firmware` (no `Range`, so the per-request limit never
    applies) into `bundle.raucb.part`, streamed to disk with a size cap from the target and a
-   timeout that allows 16 KiB/s. A wrong size or sha256 gives the target up.
+   timeout that allows 16 KiB/s. A link that sends nothing for 60 s ends the try. A wrong size
+   or sha256 gives the target up.
 2. The checked image is renamed `bundle.raucb`. pigeond removes any old `install-result`,
    writes its own record, `pending` (`sha256`, `version`, `size`, `target_version`,
    `from_slot`, `boot_id`), then `install-request` (`{"version","size","sha256","path"}`).
