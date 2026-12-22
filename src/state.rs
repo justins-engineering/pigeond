@@ -197,6 +197,19 @@ mod tests {
   }
 
   #[test]
+  fn a_firmware_record_short_of_a_field_still_loads() {
+    let dir = scratch("short-record");
+    let path = dir.join("state.json");
+    let text = r#"{"firmware_attempt":{"sha256":"x","target_version":2},"firmware":{"slot":"B"}}"#;
+    std::fs::write(&path, text).unwrap();
+    let (state, warning) = State::load(&path);
+    assert!(warning.is_none());
+    let attempt = state.firmware_attempt.unwrap();
+    assert_eq!((attempt.failures, attempt.checked_in), (0, false));
+    assert_eq!(state.firmware.unwrap().slot, "B");
+  }
+
+  #[test]
   fn digest_is_fnv1a() {
     assert_eq!(digest(b""), "cbf29ce484222325");
     assert_eq!(digest(b"a"), "af63dc4c8601ec8c");
