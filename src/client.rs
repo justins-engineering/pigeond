@@ -289,6 +289,38 @@ mod tests {
     s
   }
 
+  /// A client whose one request is answered with `body` and no `Content-Length`: the body ends
+  /// where the connection does.
+  fn unsized_body(body: Vec<u8>) -> Client {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+      let (mut s, _) = listener.accept().unwrap();
+      let mut buf = [0u8; 512];
+      let _ = s.read(&mut buf);
+      let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+      let _ = s.write_all(&body);
+    });
+    Client::new(&endpoint(port).replacen("https", "http", 1), "t", true)
+  }
+
+  #[test]
+  fn a_download_never_writes_more_than_its_size() {
+    let mut out = Vec::new();
+    let long = unsized_body(vec![b'x'; 300_000]);
+    assert_eq!(
+      long.download("/firmware", 100_000, &mut out),
+      Err(DownloadError::Size)
+    );
+    assert!(out.len() <= 100_000, "{} bytes written", out.len());
+
+    let short = unsized_body(vec![b'x'; 50_000]);
+    assert_eq!(
+      short.download("/firmware", 100_000, &mut out),
+      Err(DownloadError::Size)
+    );
+  }
+
   #[test]
   fn a_failure_names_its_kind() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

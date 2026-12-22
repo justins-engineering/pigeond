@@ -185,6 +185,8 @@ pub struct Pigeon {
   pub forced: Vec<(String, String, u16, Option<String>)>,
   /// The image `GET /firmware` serves whole; none is a 404, as when no target names one.
   pub image: Vec<u8>,
+  /// When set, the next image served stops after this many bytes, as on a link that drops.
+  pub image_cut: Option<usize>,
 }
 
 impl Pigeon {
@@ -234,6 +236,7 @@ impl MockDovecote {
       requests: Vec::new(),
       forced: Vec::new(),
       image: Vec::new(),
+      image_cut: None,
     }));
     let shared = pigeon.clone();
     std::thread::spawn(move || {
@@ -287,7 +290,12 @@ fn handle(mut stream: std::net::TcpStream, pigeon: Arc<Mutex<Pigeon>>) {
   let Some(request) = read_request(&mut stream) else {
     return;
   };
+  let image = request.method == "GET" && request.path.ends_with("/firmware");
   let (status, body, retry_after) = answer(&pigeon, request);
+  let cut = match (image, status) {
+    (true, 200) => pigeon.lock().unwrap().image_cut.take(),
+    _ => None,
+  };
   let mut out = String::from("HTTP/1.1 ");
   out.push_str(&status.to_string());
   out.push_str(" X\r\nConnection: close\r\nContent-Length: ");
@@ -300,7 +308,7 @@ fn handle(mut stream: std::net::TcpStream, pigeon: Arc<Mutex<Pigeon>>) {
   }
   out.push_str("\r\n");
   let _ = stream.write_all(out.as_bytes());
-  let _ = stream.write_all(&body);
+  let _ = stream.write_all(&body[..cut.unwrap_or(body.len())]);
 }
 
 fn answer(pigeon: &Arc<Mutex<Pigeon>>, request: Request) -> (u16, Vec<u8>, Option<String>) {

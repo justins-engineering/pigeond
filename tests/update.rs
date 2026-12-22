@@ -236,6 +236,34 @@ fn a_network_failure_backs_off_and_retries_within_the_budget() {
 }
 
 #[test]
+fn a_download_cut_off_mid_body_is_retried_not_given_up() {
+  let dir = scratch("update-cut");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  dovecote.pigeon.lock().unwrap().image_cut = Some(bytes.len() / 2);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  let data = dir.join("data");
+  assert!(!data.join("bundle.raucb.part").exists());
+  assert!(!data.join("install-request").exists());
+
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 2);
+  assert_eq!(std::fs::read(data.join("bundle.raucb")).unwrap(), bytes);
+  // The held round's reading arrives with this one's: a failure of the link, not of the image.
+  let p = dovecote.pigeon.lock().unwrap();
+  let batch: serde_json::Value =
+    serde_json::from_slice(&p.requests_to("POST", TELEMETRY)[0].body).unwrap();
+  let held = &batch["reports"][0]["metrics"];
+  assert_eq!(held["update_state"], "downloading");
+  assert_eq!(held["update_error"], "network");
+}
+
+#[test]
 fn a_download_that_keeps_failing_is_given_up() {
   let dir = scratch("update-network-budget");
   let dovecote = MockDovecote::start(TOKEN);
