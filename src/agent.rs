@@ -133,6 +133,9 @@ pub struct Agent {
   update: Option<Updater>,
   /// The `target_version` whose firmware was last logged as not acted on, so it is said once.
   warned_firmware: Option<i32>,
+  /// A report was answered under the slot waiting to check in, so a check-in whose file could
+  /// not be created is retried without another one.
+  checkin_reported: bool,
 }
 
 impl Agent {
@@ -178,6 +181,7 @@ impl Agent {
       polled: false,
       update,
       warned_firmware: None,
+      checkin_reported: false,
     }
   }
 
@@ -469,7 +473,7 @@ impl Agent {
 
   /// Under a new slot, once a poll and a report have both got through, tells the gate unit the
   /// slot is good. `reported` is how the round's own report went, and whether it had one: a
-  /// round with nothing else to report sends the report the check-in needs.
+  /// round with nothing else to report sends the report the check-in needs, once per run.
   fn check_in(
     &mut self,
     shadow: &Shadow,
@@ -480,7 +484,7 @@ impl Agent {
       return reported.map(|_| ());
     }
     let mut answer = reported.map(|_| ());
-    if reported == Ok(false) {
+    if reported == Ok(false) && !self.checkin_reported {
       let applied = self.state.applied_version == Some(shadow.target_version)
         && self.state.applied_digest == digest(shadow.target_config.as_bytes());
       let (config, done) = if applied {
@@ -499,6 +503,7 @@ impl Agent {
     ) {
       return answer;
     }
+    self.checkin_reported = true;
     if let Some(update) = self.update.as_mut() {
       if update.check_in(&mut self.state) {
         self.save_state();

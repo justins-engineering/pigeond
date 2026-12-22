@@ -1051,3 +1051,33 @@ fn a_rate_limited_report_still_checks_in_and_holds() {
   assert_eq!(current["firmware"]["version"], "1.1");
   assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
 }
+
+#[test]
+fn a_check_in_that_cannot_make_its_file_is_retried_without_a_report() {
+  let dir = scratch("update-checkin-file");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  // The checked-in file's directory is a file.
+  std::fs::write(dir.join("run"), b"").unwrap();
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  let posts = || {
+    let p = dovecote.pigeon.lock().unwrap();
+    p.requests_to("POST", SHADOW).len()
+  };
+  let reported = posts();
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(posts(), reported, "one report is enough for this run");
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+
+  std::fs::remove_file(dir.join("run")).unwrap();
+  clock.tick(&mut agent);
+  assert!(dir.join("run").join("checked-in").exists());
+  assert_eq!(posts(), reported);
+  assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
+}
