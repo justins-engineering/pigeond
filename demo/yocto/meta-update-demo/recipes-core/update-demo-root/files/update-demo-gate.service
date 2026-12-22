@@ -6,7 +6,7 @@ After=update-demo-boot.service
 [Service]
 Type=simple
 # How long a slot on trial waits for pigeond's check-in before the device goes back. Short for
-# a recording; a field device would give its backend hours.
+# the demo; a field device would give its backend hours.
 Environment=GATE_WAIT_SECS=90
 ExecStart=/usr/libexec/update-demo/update-demo-gate
 

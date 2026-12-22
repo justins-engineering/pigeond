@@ -6,5 +6,5 @@ apply = "noop"
 update_dir = "/data/pigeond"
 # Read only when systemd passes no credential; root:pigeond 0640 in a folder only root changes.
 token_file = "/data/identity/token"
-# The shortest poll pigeond allows, so a recording waits seconds, not a minute.
+# The shortest poll pigeond allows, so the demo waits seconds, not a minute.
 default_interval_secs = 5
