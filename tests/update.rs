@@ -1464,8 +1464,10 @@ fn a_check_in_waits_for_its_own_report() {
   assert!(!agent.last_ok);
   assert!(!dir.join("run").join("checked-in").exists());
 
+  let reported = reports(&dovecote);
   clock.tick(&mut agent);
   assert!(agent.last_ok);
+  assert_eq!(reports(&dovecote), reported + 1, "sent again");
   assert!(dir.join("run").join("checked-in").exists());
 }
 
@@ -1498,6 +1500,56 @@ fn a_rate_limited_report_still_checks_in_and_holds() {
   assert_eq!(current_version, target_version);
   assert_eq!(current["firmware"]["version"], "1.1");
   assert_eq!(metrics(&dovecote)["update_state"], "confirmed");
+}
+
+#[test]
+fn a_rate_limited_retry_of_the_report_still_checks_in() {
+  let dir = scratch("update-report-retry-429");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  {
+    let mut p = dovecote.pigeon.lock().unwrap();
+    p.force("POST", "/shadow", 503, None);
+    p.force("POST", "/shadow", 429, Some("42"));
+  }
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(!dir.join("run").join("checked-in").exists());
+
+  // The apply is saved, so this round only sends the report again.
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(dir.join("run").join("checked-in").exists());
+}
+
+#[test]
+fn a_rate_limited_own_report_still_checks_in() {
+  let dir = scratch("update-own-report-429");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  install(&dir, true);
+
+  // In sync after a restart, so the check-in's own report is the only one sent.
+  std::fs::write(dir.join("run"), b"").unwrap();
+  update_agent(&dir, &dovecote, noop(), "boot-2", "B").tick(Instant::now());
+  std::fs::remove_file(dir.join("run")).unwrap();
+  dovecote
+    .pigeon
+    .lock()
+    .unwrap()
+    .force("POST", "/shadow", 429, Some("42"));
+  let reported = reports(&dovecote);
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert_eq!(reports(&dovecote), reported + 1);
+  assert!(dir.join("run").join("checked-in").exists());
 }
 
 #[test]
