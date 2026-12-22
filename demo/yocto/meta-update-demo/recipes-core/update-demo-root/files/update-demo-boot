@@ -26,11 +26,17 @@ if ! mkdir -p "$rec" "$dir" "$id" ||
 fi
 
 # What a cut-off install or gate leaves in root's own folder.
-rm -f "$rec/bundle.raucb" "$rec/request" "$rec/install-result" "$rec/trial.tmp" "$rec/good.tmp"
+rm -f "$rec/bundle.raucb" "$rec/request" "$rec/install-result" "$rec/good.tmp"
+# RAUC may have made the new slot the one to boot before the cut. The trial record is what makes
+# the gate wait for a check-in from that slot, so it is kept.
 if [ -e "$rec/installing" ]; then
-  log "install of $(cat "$rec/installing") was cut off by a reboot: failed"
+  if [ -e "$rec/trial.tmp" ] && ! mv "$rec/trial.tmp" "$rec/trial"; then
+    log "could not keep the trial record of the install a reboot cut off"
+  fi
+  log "install of $(cat "$rec/installing") was cut off by a reboot"
   rm -f "$rec/installing"
 fi
+rm -f "$rec/trial.tmp"
 # rm removes the name itself, never what a link points at.
 if [ -e "$dir/install-request" ] || [ -L "$dir/install-request" ]; then
   if rm -f "$dir/install-request"; then

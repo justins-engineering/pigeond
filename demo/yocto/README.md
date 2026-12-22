@@ -86,7 +86,8 @@ The image runs [pigeond](../../README.md) unprivileged with root units beside it
   other slot is marked good at once on every boot, with or without a network. That includes a
   slot GRUB fell back to because the recorded one missed its mark.
 - `update-demo-boot.service` removes a request left from before a boot, so an install a power
-  cut stopped is never run twice, and makes the folders on `/data`.
+  cut stopped is never run twice, and makes the folders on `/data`. It keeps the trial record
+  of such an install: if RAUC had already switched slots, the new one still has to check in.
 
 Root keeps its record in `/data/update/` (`good`, `trial`, `history`). pigeond's endpoint and
 token are put in `/data/identity/` at provisioning, never into an image or bundle, so one image
