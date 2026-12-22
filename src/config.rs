@@ -46,7 +46,7 @@ pub struct Config {
   pub health_file: Option<PathBuf>,
   /// When set, firmware targets are downloaded here and handed to the root installer; see
   /// [`crate::update`]. An absolute path that must survive a slot change; it holds the state
-  /// file unless `state_file` names another.
+  /// file unless `state_file` names another, which both slots must share as well.
   pub update_dir: Option<PathBuf>,
   /// Where the running slot is read. Not a file key: the kernel's, moved only by tests.
   pub cmdline_file: PathBuf,

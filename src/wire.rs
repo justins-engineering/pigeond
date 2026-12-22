@@ -3,8 +3,9 @@
 //! Defined here rather than imported from the backend's `capsules` crate: capsules carries the
 //! backend's AGPL licence and a lockfile that needs Rust 1.89, while this client must build on
 //! older Yocto toolchains and ships inside other vendors' images. The paired definitions are
-//! `capsules::PigeonShadow`, `PigeonShadowReportRequest`, `TelemetryBatch` and the `MAX_*`
-//! caps; the PidgeIoT repository's `docs/api.md` is the authority when the two disagree.
+//! `capsules::PigeonShadow`, `PigeonShadowReportRequest`, `TelemetryBatch`, `FirmwareTarget`
+//! and the `MAX_*` caps; the PidgeIoT repository's `docs/api.md` is the authority when the two
+//! disagree.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

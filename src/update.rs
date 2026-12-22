@@ -13,6 +13,13 @@
 //! - `install-request`: `{"version","size","sha256"}` of that bundle, for the installer.
 //! - `install-result`: `{"ok":true}` or `{"ok":false,"error":"<short>"}`, from the installer.
 //!
+//! The size and sha256 check proves only that the download is the image the target names: both
+//! values come from the backend that serves it. Whether a bundle may run is the installer's to
+//! decide, by the bundle's signature, and it takes `bundle.raucb` by its fixed name, since
+//! pigeond can write anything in `update_dir`, the request included. The root side also writes
+//! the result before it removes the request, removes a request left from before a boot, and
+//! marks a slot good only after the checked-in file appears.
+//!
 //! A requested install is waited on until the installer answers or the device reboots, with
 //! no deadline: pigeond cannot tell a request nobody took from an install still writing the
 //! slot, and giving that one up would leave the new slot no record to check in with. A reboot
@@ -60,7 +67,7 @@ pub enum UpdateState {
   AwaitingReboot,
   /// The target's firmware runs and checked in.
   Confirmed,
-  /// The new slot did not check in and the bootloader went back.
+  /// The bootloader went back to the old slot.
   RolledBack,
   /// The target was given up; `update_error` says why.
   Failed,
@@ -86,14 +93,15 @@ impl UpdateState {
 pub enum Target {
   /// No `firmware` key.
   None,
-  /// A `firmware` key that is not `{version, size, sha256}`.
+  /// A `firmware` key that is not `{version, size, sha256}`, or holds a value [`target`] refuses.
   Invalid,
   /// An image to run.
   Firmware(Firmware),
 }
 
 /// Reads `firmware` from a target config's text. A config that is not a JSON object names no
-/// firmware here; the table apply refuses it on its own.
+/// firmware here; the table apply refuses it on its own. A `size` of 0 and a `sha256` that is
+/// not 64 lowercase hex digits are refused.
 ///
 /// The backend takes any text as `version`, so the rule is set here: 1 to 64 printable ASCII
 /// characters, no space and no slash. The version goes as it is into log lines, telemetry and
