@@ -870,6 +870,165 @@ fn an_old_install_result_does_not_settle_a_new_request() {
 }
 
 #[test]
+fn the_pending_record_is_written_before_the_request() {
+  let dir = scratch("update-order-pending");
+  let data = dir.join("data");
+  // The record cannot be written: a directory has its temporary name.
+  std::fs::create_dir_all(data.join("pending.tmp")).unwrap();
+  std::fs::write(data.join("install-result"), r#"{"ok":true}"#).unwrap();
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert_eq!(failures(&agent), Some(1));
+  assert!(
+    !data.join("install-request").exists(),
+    "no request without its record"
+  );
+  assert!(
+    !data.join("install-result").exists(),
+    "an old result goes before either"
+  );
+
+  std::fs::remove_dir(data.join("pending.tmp")).unwrap();
+  clock.tick(&mut agent);
+  assert!(data.join("install-request").exists());
+  // The held round's reading arrives with this one's.
+  let p = dovecote.pigeon.lock().unwrap();
+  let batch: serde_json::Value =
+    serde_json::from_slice(&p.requests_to("POST", TELEMETRY)[0].body).unwrap();
+  assert_eq!(batch["reports"][0]["metrics"]["update_error"], "disk");
+}
+
+#[test]
+fn a_request_that_cannot_be_written_leaves_no_pending_record() {
+  let dir = scratch("update-order-request");
+  let data = dir.join("data");
+  std::fs::create_dir_all(data.join("install-request.tmp")).unwrap();
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  assert!(!agent.last_ok);
+  assert!(!data.join("pending").exists());
+
+  std::fs::remove_dir(data.join("install-request.tmp")).unwrap();
+  clock.tick(&mut agent);
+  assert!(agent.last_ok);
+  assert_eq!(downloads(&dovecote), 2);
+  assert!(data.join("install-request").exists());
+  assert_eq!(
+    failures(&agent),
+    Some(1),
+    "one failed try, not a lost request too"
+  );
+}
+
+#[test]
+fn nothing_is_requested_while_the_last_outcome_is_unsaved() {
+  let dir = scratch("update-outcome-unsaved");
+  let dovecote = MockDovecote::start(TOKEN);
+  let bytes = image("1.1");
+  target(&dovecote, "1.1", &bytes, serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  install(&dir, false);
+
+  // The failure cannot be saved, and a re-push arrives. The save that comes later removes the
+  // failed install's files, and would take a request written before it along.
+  let blocker = block_saves(&dir);
+  target(
+    &dovecote,
+    "1.1",
+    &bytes,
+    serde_json::json!({"firmware_repush": 1}),
+  );
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  let data = dir.join("data");
+  assert!(!data.join("install-request").exists());
+
+  std::fs::remove_dir(&blocker).unwrap();
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 2);
+  assert!(data.join("pending").exists());
+  assert!(data.join("install-request").exists());
+  assert_eq!(metrics(&dovecote)["update_state"], "installing");
+}
+
+#[test]
+fn a_failed_install_read_after_a_reboot_keeps_its_reason() {
+  let dir = scratch("update-failed-then-reboot");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  update_agent(&dir, &dovecote, noop(), "boot-1", "A").tick(Instant::now());
+  // The installer refuses the bundle, and the device reboots before pigeond reads the result.
+  install(&dir, false);
+
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "A");
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1);
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install:Failed to verify bundle");
+}
+
+#[test]
+fn an_install_result_that_does_not_parse_is_a_failed_install() {
+  let dir = scratch("update-result-garbled");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  let data = dir.join("data");
+  std::fs::remove_file(data.join("install-request")).unwrap();
+  std::fs::write(data.join("install-result"), b"{\"ok\":tr").unwrap();
+  clock.tick(&mut agent);
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1, "not started over");
+  let m = metrics(&dovecote);
+  assert_eq!(m["update_state"], "failed");
+  assert_eq!(m["update_error"], "install:bad_result");
+}
+
+#[test]
+fn a_target_that_moves_while_a_request_waits_is_taken_after_the_check_in() {
+  let dir = scratch("update-target-moves");
+  let dovecote = MockDovecote::start(TOKEN);
+  target(&dovecote, "1.1", &image("1.1"), serde_json::json!({}));
+  let mut clock = Clock::new();
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-1", "A");
+  clock.tick(&mut agent);
+  target(&dovecote, "1.2", &image("1.2"), serde_json::json!({}));
+  clock.tick(&mut agent);
+  assert_eq!(downloads(&dovecote), 1, "the request stands");
+  install(&dir, true);
+
+  // 1.1 boots, checks in, and only then asks for 1.2.
+  let mut agent = update_agent(&dir, &dovecote, noop(), "boot-2", "B");
+  clock.tick(&mut agent);
+  assert!(dir.join("run").join("checked-in").exists());
+  assert_eq!(downloads(&dovecote), 2);
+  let request: serde_json::Value =
+    serde_json::from_slice(&std::fs::read(dir.join("data").join("install-request")).unwrap())
+      .unwrap();
+  assert_eq!(request["version"], "1.2");
+  let (target_version, current_version, current) = shadow(&dovecote);
+  assert!(current_version < target_version);
+  assert_eq!(current["firmware"]["version"], "1.1");
+  let m = metrics(&dovecote);
+  assert_eq!(m["fw_version"], "1.1");
+  assert_eq!(m["update_state"], "installing");
+}
+
+#[test]
 fn a_request_cut_off_before_it_was_written_starts_the_target_over() {
   let dir = scratch("update-no-request");
   let dovecote = MockDovecote::start(TOKEN);
