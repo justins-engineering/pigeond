@@ -27,7 +27,9 @@ QEMU exits at start with `Conflicting/invalid host:port in guest forwarding rule
    ```
 
 2. Build the pigeond the image carries: a static debug build of one commit, because the demo
-   talks plain http to the local dev stack and a release build refuses `--dev`.
+   talks plain http to the local dev stack and a release build refuses `--dev`. The commit must
+   have firmware updates (the `update_dir` config key). An older pigeond refuses the image's
+   config and never starts, and the image is of no use without it.
 
    ```bash
    ./build-pigeond.sh <commit>
