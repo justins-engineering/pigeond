@@ -53,7 +53,7 @@ DEMO_SSH_DIR = "$cache/ssh"
 RAUC_KEY_FILE = "$cache/demo-ca/signer.key.pem"
 RAUC_CERT_FILE = "$cache/demo-ca/signer.cert.pem"
 RAUC_KEYRING_FILE = "ca.cert.pem"
-DEMO_PIGEOND_DIST = "$cache/p4-pigeond/dist"
+DEMO_PIGEOND_DIST = "$cache/pigeond/dist"
 DEMO_VERSION = "$version"
 CONF
 

@@ -8,7 +8,7 @@ set -eu
 src=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$src/../.." && pwd)
 cache=${DEMO_CACHE:-$HOME/.cache/linux-update-demo}
-out=$cache/p4-pigeond
+out=$cache/pigeond
 target=x86_64-unknown-linux-musl
 commit=${1:?usage: build-pigeond.sh COMMIT}
 
