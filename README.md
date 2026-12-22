@@ -190,7 +190,7 @@ What telemetry reads:
 | `update_state` | `update_error` | |
 |---|---|---|
 | `idle` | | the target names no firmware |
-| `downloading` | | the image is being fetched |
+| `downloading` | | a `401` or a `429` on the image; the try waits and is not spent |
 | `downloading` | `4xx`, `5xx`, `redirect`, `dns`, `connect`, `timeout`, `tls`, `protocol`, `body`, `network`, `other`, `disk` | a try failed and the next one waits |
 | `installing` | | the install is requested, or the new slot booted and has not checked in |
 | `awaiting_reboot` | | the installer answered `{"ok":true}` |
@@ -202,7 +202,7 @@ What telemetry reads:
 | `failed` | `no_space` | the disk filled up; given up at once, since each try fetches the whole image |
 | `failed` | `install:<error>` | the installer's error, cut to 64 bytes; `install:unknown` when it gave none, `install:bad_result` for a result that cannot be read |
 | `failed` | `install_interrupted` | the device rebooted on the same slot before any result |
-| `failed` | `bad_pending` | `pending` cannot be read; it is kept and nothing is installed over it |
+| `failed` | `bad_pending` | `pending` cannot be read; it is kept, and nothing is installed until it reads again or is removed by hand |
 | `failed` | `bad_firmware` | `firmware` is not what step 1 takes |
 | `failed` | `no_slot` | no `rauc.slot` on the kernel command line, as on a rescue system; nothing is saved and `pending` waits for a boot that names one |
 
