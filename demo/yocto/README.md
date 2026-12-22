@@ -13,7 +13,8 @@ is a local demo image: root logs in only with a demo SSH key, over a port QEMU f
   `DEMO_OVMF_DIR` to a folder that holds both under those names)
 - `socat`, which carries the guest's one connection to the dev stack
 - rustup with the `x86_64-unknown-linux-musl` target, and clang, for `build-pigeond.sh`
-- about 20 GB under `~/.cache/linux-update-demo` (or set `DEMO_CACHE`)
+- about 20 GB under `~/.cache/linux-update-demo` (or set `DEMO_CACHE`, and read that folder for
+  every `~/.cache/linux-update-demo` path below)
 
 An older libslirp does not forward to `10.0.2.2`, the address the guest uses for the host, and
 QEMU exits at start with `Conflicting/invalid host:port in guest forwarding rule`.
@@ -55,9 +56,15 @@ kept in `~/.cache/linux-update-demo/yocto/out/<version>/`.
 ## Run
 
 ```bash
-./run-qemu.sh --fresh                                       # a new copy of the 1.0 disk
-DEMO_CONSOLE=~/.cache/linux-update-demo/run/console.log ./run-qemu.sh    # console to a file
-./ssh.sh rauc status
+./run-qemu.sh --fresh       # a new copy of the 1.0 disk, console in this terminal
+./ssh.sh rauc status        # from a second terminal
+```
+
+Without `--fresh` it boots the disk as the last run left it. To keep the console in a file and
+out of the terminal, set `DEMO_CONSOLE`:
+
+```bash
+DEMO_CONSOLE=~/.cache/linux-update-demo/run/console.log ./run-qemu.sh --fresh
 ```
 
 QEMU writes its pid to `~/.cache/linux-update-demo/run/qemu.pid`. The guest reaches only the dev
