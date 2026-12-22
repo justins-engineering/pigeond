@@ -107,46 +107,100 @@ a token file has to be replaced before then.
 
 ### Firmware updates
 
-For an A/B Linux image whose updates a root installer applies (RAUC in the demo image).
-pigeond stays unprivileged: it never installs or reboots, it only exchanges files with two root
-units in `update_dir`, which must survive a slot change (`/data/pigeond` in the demo). The
-state file moves there too unless `state_file` names another place. The shipped unit's
-`ProtectSystem=strict` keeps both out of reach, so a drop-in adds `ReadWritePaths=` naming
-`update_dir`, and `RuntimeDirectory=pigeond` for `/run/pigeond/checked-in`; without them every
-update rolls back.
+For an A/B Linux image whose updates a root installer applies, RAUC for one. pigeond stays
+unprivileged: it never installs or reboots, it only exchanges files with root units in
+`update_dir`. The image has to provide:
+
+- `update_dir`: an absolute path on storage both slots share, such as a data partition. pigeond
+  does not create it, so it must exist before the unit starts, owned by `pigeond`, mode 0700.
+- The state file on shared storage too. It moves into `update_dir` unless `state_file` names
+  another place; a slot that cannot read the other's record misses a rollback that came after
+  the check-in and installs the image again.
+- The endpoint and the token on shared storage as well, in a folder only root can write, with
+  the unit's `ConditionPathExists=`, `LoadCredential=` and `--config`, and `PathChanged=` in
+  `pigeond-token.path`, pointed there. In the slot's own `/etc` a new slot finds the template
+  and no token, pigeond never starts, and every update rolls back.
+- A backend whose firmware upload cap, `capsules::MAX_FIRMWARE_BYTES` in PidgeIoT, is at least
+  the bundle's size.
+- A drop-in for the shipped unit, whose `ProtectSystem=strict` leaves `update_dir` and `/run`
+  read-only:
+
+  ```ini
+  [Service]
+  ReadWritePaths=/data/pigeond
+  RuntimeDirectory=pigeond
+  RuntimeDirectoryPreserve=yes
+  ```
+
+  Without `ReadWritePaths=` neither the image nor the state can be written, and the target ends
+  as `failed` with `download`. Without `RuntimeDirectory=` pigeond cannot create
+  `/run/pigeond/checked-in`, and every update rolls back. `RuntimeDirectoryPreserve=yes` keeps
+  that file over a pigeond restart, which does not create it again.
+
+How an update goes, by the files in `update_dir`:
 
 1. A `target_config.firmware` of `{version, size, sha256}` that the running slot does not run is
    fetched whole with one `GET <endpoint>/firmware` (no `Range`, so the per-request limit never
    applies) into `bundle.raucb.part`, streamed to disk with a size cap from the target and a
-   timeout that allows 16 KiB/s. A link that sends nothing for 60 s ends the try. A wrong size
-   or sha256 gives the target up.
+   timeout that allows 16 KiB/s. A link that sends nothing for 60 s ends the try. `version` is
+   1 to 64 printable ASCII characters with no space and no `/`, `sha256` is 64 lowercase hex
+   digits and `size` is not 0.
 2. The checked image is renamed `bundle.raucb`. pigeond removes any old `install-result`,
    writes its own record, `pending` (`sha256`, `version`, `size`, `target_version`,
    `from_slot`, `boot_id`), then `install-request` (`{"version","size","sha256"}`).
 3. The installer unit runs the install, writes `install-result` (`{"ok":true}` or
-   `{"ok":false,"error":"..."}`), removes the request and reboots on success.
-4. After the boot, `rauc.slot` on `/proc/cmdline` tells which slot runs. The other slot than
-   `from_slot`: once a poll and a report both get through, pigeond creates
-   `/run/pigeond/checked-in`, which a root gate unit waits on before marking the slot good, and
-   records the bundle as the slot's. Without it the gate reboots and the bootloader goes back.
-   The same slot after an install that went through is a rollback. So is a slot that checked
-   in and was left anyway (the check-in came after the gate's deadline): the slot booted then
-   reports its firmware as unknown.
+   `{"ok":false,"error":"..."}`), removes the request and reboots on success. pigeond waits
+   for the result or for a reboot, with no deadline: it cannot tell a request nobody took from
+   an install still writing the slot.
+4. After the boot, `rauc.slot` on `/proc/cmdline` tells which slot runs.
+   - The other slot than `from_slot`, unless the result says the install failed: the new
+     firmware runs. Once a poll and a report both get through, pigeond creates
+     `/run/pigeond/checked-in`, which a root gate unit waits on before marking the slot good,
+     and records the bundle as the slot's. A report answered `429` counts, because the poll
+     before it got through with the same token; any other failed report holds the check-in
+     back. Without the file the gate reboots and the bootloader goes back.
+   - The same slot: the install did not take. After a good result that is a rollback.
+   - A slot that checked in and was left anyway (the check-in came after the gate's deadline,
+     or the slot failed later) is a rollback too. The slot the device went back to reports its
+     firmware as unknown. The record of the slot that checked in stays, so a boot that returns
+     to it reads `confirmed` again.
+
+The root units decide what runs, and pigeond relies on them to:
+
+- Verify the bundle's signature themselves, as RAUC does against its keyring. pigeond's size
+  and sha256 check proves only that the download is the image the target names, and both values
+  come from the backend that serves it.
+- Take `bundle.raucb` by its fixed name and trust nothing else in `update_dir`, the request
+  included: pigeond can write anything there.
+- Take the same `version` set as step 1, or a target pigeond accepts fails at the install.
+- Write `install-result` before removing `install-request`.
+- Remove an `install-request` left from before a boot, before anything acts on it. pigeond
+  gives that install up as `install_interrupted` and removes its bundle.
+- Mark a new slot good only once `/run/pigeond/checked-in` exists, and wait for it long enough
+  to cover the boot, the network, and one poll and report.
 
 pigeond saves the outcome to its state file before it removes `pending`, so a power cut in
-between settles the install again rather than losing it. A restart between writing `pending`
-and the request starts the target over.
+between settles the install again rather than losing it. A request that is gone with no result,
+in the boot that asked for it, starts the target over: a restart came between writing `pending`
+and the request, or the installer dropped the request. Each start-over spends one of the
+target's three tries.
+
+A target given up is not tried again for the same sha256 and `target_version`; a new
+`target_version` reopens it. Any change to the target config is a new target, not only the
+dashboard's re-push, and retries an image that was given up, so replace or remove a firmware
+target that rolled back.
+
+A download that fails on the network, the backend or the disk is held 60 s, then 120 s, so an
+outage of seconds cannot spend all three tries. A `401` or a `429` on the image is held like any
+other request and spends none. The download runs inside the round and a hold stops the rounds,
+so polls and telemetry wait for both.
 
 `current_version` reaches `target_version` only once the target's firmware runs, or when the
 target names none; until then it stays at the backend's copy below the target, or 0 when that
-copy already claims it, so the dashboard reads "Behind". Table applies go ahead meanwhile.
-
-A target that fails (wrong size or hash, an install that fails, a rollback) is not tried again
-for the same sha256 and `target_version`; a new target, such as the dashboard's re-push, reopens
-it. A download that fails on the network, the backend or the disk is held 60 s, then 120 s, and
-given up after three tries, so an outage of seconds cannot spend them all. A full disk gives the
-target up at once, as `no_space`. The download runs inside the round, so a large image delays
-that round's telemetry.
+copy already claims it, so the dashboard reads "Behind". Table applies go ahead meanwhile. The
+hold is deliberate: an echo of `target_version` would claim firmware that does not run.
+PidgeIoT's `docs/api.md` describes it under Device shadow; a copy that only says to echo
+`target_version` there predates it.
 
 Without `update_dir` a firmware target is logged once as not acted on and never reported as
 applied.
