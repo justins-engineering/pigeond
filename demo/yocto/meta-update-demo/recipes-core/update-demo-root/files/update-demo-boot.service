@@ -1,0 +1,16 @@
+[Unit]
+Description=Update demo: drop an install request left from before the boot
+# Before the installer's path unit, which comes after sysinit.target, so no default dependencies.
+DefaultDependencies=no
+RequiresMountsFor=/data
+After=local-fs.target
+Before=update-demo-install.path pigeond.service update-demo-gate.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/update-demo/update-demo-boot
+
+[Install]
+WantedBy=multi-user.target

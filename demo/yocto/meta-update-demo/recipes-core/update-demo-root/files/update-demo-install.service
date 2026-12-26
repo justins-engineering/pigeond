@@ -1,0 +1,7 @@
+[Unit]
+Description=Update demo: install the bundle pigeond downloaded, then reboot
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/update-demo/update-demo-install
