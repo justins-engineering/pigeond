@@ -1,0 +1,12 @@
+[Unit]
+Description=Update demo: install when pigeond asks
+Requires=update-demo-boot.service
+After=update-demo-boot.service
+
+[Path]
+# The exact file: pigeond writes its temporary files beside it and renames.
+PathExists=/data/pigeond/install-request
+Unit=update-demo-install.service
+
+[Install]
+WantedBy=multi-user.target

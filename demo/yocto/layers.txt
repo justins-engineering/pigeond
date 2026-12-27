@@ -1,0 +1,7 @@
+# name url commit
+# Wrynose (Yocto 6.0) LTS: oe-core and bitbake at the yocto-6.0.5 release tag, the RAUC layers at
+# the head of their wrynose branches.
+openembedded-core https://git.openembedded.org/openembedded-core 16a03ed6c2db2fa1d7edac4f288a74958a00eb9f
+bitbake https://git.openembedded.org/bitbake 6e260eb6ab1631607ea414d9ff8ede1155faa5d9
+meta-rauc https://github.com/rauc/meta-rauc 38da0e5866a953e664001ba90b5edad68d68cd5d
+meta-rauc-community https://github.com/rauc/meta-rauc-community 013087594f923255b56f9d5e797853defb5b1758

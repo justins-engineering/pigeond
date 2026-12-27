@@ -1,0 +1,14 @@
+[Unit]
+Description=Update demo: keep the booted slot, or go back to the other one
+RequiresMountsFor=/data
+After=update-demo-boot.service
+
+[Service]
+Type=simple
+# How long a slot on trial waits for pigeond's check-in before the device goes back. Short for
+# the demo; a field device would give its backend hours.
+Environment=GATE_WAIT_SECS=90
+ExecStart=/usr/libexec/update-demo/update-demo-gate
+
+[Install]
+WantedBy=multi-user.target
