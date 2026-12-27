@@ -183,6 +183,10 @@ pub struct Pigeon {
   /// Statuses to answer with instead, as (method, route, status, Retry-After), each consumed by
   /// the next matching request.
   pub forced: Vec<(String, String, u16, Option<String>)>,
+  /// The image `GET /firmware` serves whole; none is a 404, as when no target names one.
+  pub image: Vec<u8>,
+  /// When set, the next image served stops after this many bytes, as on a link that drops.
+  pub image_cut: Option<usize>,
 }
 
 impl Pigeon {
@@ -231,6 +235,8 @@ impl MockDovecote {
       current_config: "{}".to_string(),
       requests: Vec::new(),
       forced: Vec::new(),
+      image: Vec::new(),
+      image_cut: None,
     }));
     let shared = pigeon.clone();
     std::thread::spawn(move || {
@@ -284,7 +290,12 @@ fn handle(mut stream: std::net::TcpStream, pigeon: Arc<Mutex<Pigeon>>) {
   let Some(request) = read_request(&mut stream) else {
     return;
   };
+  let image = request.method == "GET" && request.path.ends_with("/firmware");
   let (status, body, retry_after) = answer(&pigeon, request);
+  let cut = match (image, status) {
+    (true, 200) => pigeon.lock().unwrap().image_cut.take(),
+    _ => None,
+  };
   let mut out = String::from("HTTP/1.1 ");
   out.push_str(&status.to_string());
   out.push_str(" X\r\nConnection: close\r\nContent-Length: ");
@@ -297,7 +308,7 @@ fn handle(mut stream: std::net::TcpStream, pigeon: Arc<Mutex<Pigeon>>) {
   }
   out.push_str("\r\n");
   let _ = stream.write_all(out.as_bytes());
-  let _ = stream.write_all(&body);
+  let _ = stream.write_all(&body[..cut.unwrap_or(body.len())]);
 }
 
 fn answer(pigeon: &Arc<Mutex<Pigeon>>, request: Request) -> (u16, Vec<u8>, Option<String>) {
@@ -340,6 +351,8 @@ fn answer(pigeon: &Arc<Mutex<Pigeon>>, request: Request) -> (u16, Vec<u8>, Optio
       p.current_version = v["current_version"].as_i64().unwrap() as i32;
       (200, shadow(&p), None)
     }
+    ("GET", "/firmware") if p.image.is_empty() => (404, b"Not Found".to_vec(), None),
+    ("GET", "/firmware") => (200, p.image.clone(), None),
     ("POST", "/telemetry") => (200, request.body.clone(), None),
     ("POST", "/logs") if request.body.is_empty() => (400, b"empty".to_vec(), None),
     ("POST", "/logs") if request.body.len() > 16 * 1024 => (413, b"too big".to_vec(), None),
@@ -364,6 +377,42 @@ pub fn config(dir: &Path, endpoint: &str) -> Config {
 pub fn agent(dir: &Path, dovecote: &MockDovecote, apply: Box<dyn Apply>, boot: &str) -> Agent {
   std::fs::write(dir.join("token"), TOKEN).unwrap();
   let cfg = config(dir, &dovecote.endpoint);
+  let client = Client::new(&cfg.endpoint, TOKEN, true);
+  Agent::new(
+    cfg,
+    client,
+    apply,
+    boot.to_string(),
+    dir.join("token"),
+    Rng::seeded(42),
+  )
+}
+
+/// The daemon's files on an A/B device, under one test directory: `data` is the update dir
+/// that survives a slot change, `run/checked-in` the gate's file, `cmdline` the kernel's.
+pub fn update_agent(
+  dir: &Path,
+  dovecote: &MockDovecote,
+  apply: Box<dyn Apply>,
+  boot: &str,
+  slot: &str,
+) -> Agent {
+  std::fs::create_dir_all(dir.join("data")).unwrap();
+  std::fs::write(dir.join("token"), TOKEN).unwrap();
+  let mut cmdline = String::from("root=/dev/vda2 rauc.slot=");
+  cmdline.push_str(slot);
+  cmdline.push_str(" console=ttyS0\n");
+  std::fs::write(dir.join("cmdline"), cmdline).unwrap();
+  let mut text = String::from("endpoint = \"");
+  text.push_str(&dovecote.endpoint);
+  text.push_str("\"\ndefault_interval_secs = 20\nupdate_dir = \"");
+  text.push_str(dir.join("data").to_str().unwrap());
+  text.push_str("\"\ntoken_file = \"");
+  text.push_str(dir.join("token").to_str().unwrap());
+  text.push_str("\"\n");
+  let mut cfg = Config::parse(&text, true).unwrap();
+  cfg.cmdline_file = dir.join("cmdline");
+  cfg.checked_in_file = dir.join("run").join("checked-in");
   let client = Client::new(&cfg.endpoint, TOKEN, true);
   Agent::new(
     cfg,

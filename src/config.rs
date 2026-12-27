@@ -44,6 +44,15 @@ pub struct Config {
   pub redis_notify_channel: Option<String>,
   /// When set, `key=value` lines read from this file ride along with every telemetry reading.
   pub health_file: Option<PathBuf>,
+  /// When set, firmware targets are downloaded here and handed to the root installer; see
+  /// [`crate::update`]. An absolute path that must survive a slot change; it holds the state
+  /// file unless `state_file` names another, which both slots must share as well.
+  pub update_dir: Option<PathBuf>,
+  /// Where the running slot is read. Not a file key: the kernel's, moved only by tests.
+  pub cmdline_file: PathBuf,
+  /// Created once a new firmware has polled and reported. Not a file key: the root gate unit
+  /// that marks the slot good waits on this exact path, so it moves only in tests.
+  pub checked_in_file: PathBuf,
 }
 
 /// Shortest cadence the daemon accepts, whatever a config asks for.
@@ -57,12 +66,13 @@ impl Config {
     let mut endpoint = None;
     let mut pigeon_id = None;
     let mut token_file = PathBuf::from("/etc/pigeond/token");
-    let mut state_file = PathBuf::from("/var/lib/pigeond/state.json");
+    let mut state_file = None;
     let mut default_interval_secs = 60;
     let mut apply = ApplyMode::Redis;
     let mut redis = RedisAddr::Unix(PathBuf::from("/run/redis/redis.sock"));
     let mut redis_notify_channel = None;
     let mut health_file = None;
+    let mut update_dir = None;
 
     for (index, raw) in text.lines().enumerate() {
       let line = raw.trim();
@@ -79,7 +89,7 @@ impl Config {
         "endpoint" => endpoint = Some(value.string().map_err(at)?),
         "pigeon_id" => pigeon_id = Some(value.string().map_err(at)?),
         "token_file" => token_file = PathBuf::from(value.string().map_err(at)?),
-        "state_file" => state_file = PathBuf::from(value.string().map_err(at)?),
+        "state_file" => state_file = Some(PathBuf::from(value.string().map_err(at)?)),
         "default_interval_secs" => default_interval_secs = value.int().map_err(at)?,
         "apply" => {
           apply = match value.string().map_err(at)?.as_str() {
@@ -91,6 +101,15 @@ impl Config {
         "redis" => redis = parse_redis(&value.string().map_err(at)?).map_err(at)?,
         "redis_notify_channel" => redis_notify_channel = Some(value.string().map_err(at)?),
         "health_file" => health_file = Some(PathBuf::from(value.string().map_err(at)?)),
+        "update_dir" => {
+          // The root units find these files at a fixed place, whatever directory the daemon
+          // runs in.
+          let dir = PathBuf::from(value.string().map_err(at)?);
+          if !dir.is_absolute() {
+            return Err(at("update_dir must be an absolute path"));
+          }
+          update_dir = Some(dir);
+        }
         _ => return Err(at("unknown key")),
       }
     }
@@ -103,6 +122,12 @@ impl Config {
     if !(MIN_INTERVAL_SECS..=MAX_INTERVAL_SECS).contains(&default_interval_secs) {
       return Err("default_interval_secs must be between 5 and 86400".to_string());
     }
+    // An A/B update replaces /var/lib with the slot, so the state goes where the bundle does.
+    let state_file = match (state_file, &update_dir) {
+      (Some(path), _) => path,
+      (None, Some(dir)) => dir.join("state.json"),
+      (None, None) => PathBuf::from("/var/lib/pigeond/state.json"),
+    };
     Ok(Config {
       endpoint,
       pigeon_id,
@@ -113,6 +138,9 @@ impl Config {
       redis,
       redis_notify_channel,
       health_file,
+      update_dir,
+      cmdline_file: PathBuf::from("/proc/cmdline"),
+      checked_in_file: PathBuf::from("/run/pigeond/checked-in"),
     })
   }
 
@@ -278,6 +306,21 @@ mod tests {
       RedisAddr::Unix(PathBuf::from("/run/redis/redis.sock"))
     );
     assert_eq!(cfg.token_file, PathBuf::from("/etc/pigeond/token"));
+    assert_eq!(cfg.state_file, PathBuf::from("/var/lib/pigeond/state.json"));
+    assert_eq!(cfg.update_dir, None);
+  }
+
+  #[test]
+  fn update_dir_takes_the_state_file_unless_one_is_named() {
+    let mut text = String::from("endpoint = \"");
+    text.push_str(&endpoint());
+    text.push_str("\"\nupdate_dir = \"/data/pigeond\"\n");
+    let cfg = Config::parse(&text, false).unwrap();
+    assert_eq!(cfg.update_dir, Some(PathBuf::from("/data/pigeond")));
+    assert_eq!(cfg.state_file, PathBuf::from("/data/pigeond/state.json"));
+    text.push_str("state_file = \"/data/s.json\"\n");
+    let cfg = Config::parse(&text, false).unwrap();
+    assert_eq!(cfg.state_file, PathBuf::from("/data/s.json"));
   }
 
   #[test]
@@ -321,6 +364,8 @@ mod tests {
     assert!(with("apply = \"xml\"\n").is_err());
     assert!(with("redis = \"localhost\"\n").is_err());
     assert!(with("pigeon_id = \"other\"\n").is_err());
+    assert!(with("update_dir = \"data/pigeond\"\n").is_err());
+    assert!(with("update_dir = \"\"\n").is_err());
     assert!(with("endpoint\n").is_err());
     assert!(Config::parse("endpoint = \"https://x/device/pigeons/\"\n", false).is_err());
     assert!(Config::parse("endpoint = \"https://x/pigeons/abc\"\n", false).is_err());

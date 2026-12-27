@@ -1,15 +1,25 @@
 //! HTTPS to the pigeon's device routes, with the bearer token on every request.
 
 use std::cell::Cell;
+use std::io::{Read, Write};
 use std::time::Duration;
 
 use crate::backoff::Failure;
 
 /// Sent on every request. Edge security can refuse generic agents before the token is read.
 pub const USER_AGENT: &str = concat!("pigeond/", env!("CARGO_PKG_VERSION"));
-/// Largest response body read. A shadow is the only body the daemon parses.
+/// Largest response body read into memory. A shadow is the only body the daemon parses; a
+/// firmware image goes to disk through [`Client::download`] instead.
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest a download waits on one read before the link counts as stalled. Above
+/// [`REQUEST_TIMEOUT`], since the try it ends starts the image over.
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// The slowest transfer a download is given time for, on top of [`REQUEST_TIMEOUT`]: the ceiling
+/// for a weak cellular link that keeps sending. A stall is cut by [`DOWNLOAD_READ_TIMEOUT`].
+const MIN_DOWNLOAD_BYTES_PER_SEC: u64 = 16 * 1024;
+/// Read and written per step of a download.
+const DOWNLOAD_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Why a request did not succeed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +38,17 @@ impl CallError {
       CallError::Refused(_) => Failure::Transient,
     }
   }
+}
+
+/// Why a download did not complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadError {
+  /// The request failed the way any other can.
+  Call(CallError),
+  /// The body is not the size asked for.
+  Size,
+  /// Writing the body out failed, and how.
+  Write(std::io::ErrorKind),
 }
 
 /// A client for one pigeon. Deliberately not `Debug`: it holds the token.
@@ -94,6 +115,65 @@ impl Client {
     self.finish(request.send(body))
   }
 
+  /// `GET <endpoint><path>`, streaming a body of exactly `size` bytes into `out`. No `Range`
+  /// header, so one request carries the whole object and the route's rate limit counts it
+  /// once. A read that waits a minute ends it as stalled, and the whole transfer has a time
+  /// that grows with `size`.
+  pub fn download(&self, path: &str, size: u64, out: &mut dyn Write) -> Result<(), DownloadError> {
+    let timeout = REQUEST_TIMEOUT + Duration::from_secs(size / MIN_DOWNLOAD_BYTES_PER_SEC);
+    let request = self
+      .agent
+      .get(&self.url(path))
+      .header("Authorization", &self.authorization)
+      .config()
+      .timeout_global(Some(timeout))
+      .timeout_per_read(Some(DOWNLOAD_READ_TIMEOUT))
+      .build();
+    self.last_failure.set(None);
+    let transient = |e: &ureq::Error| {
+      self.last_failure.set(Some(kind(e)));
+      DownloadError::Call(CallError::Retry(Failure::Transient))
+    };
+    let mut response = request.call().map_err(|e| transient(&e))?;
+    let status = response.status().as_u16();
+    if !(200..=299).contains(&status) {
+      return Err(DownloadError::Call(self.status_error(&response, status)));
+    }
+    let length = response
+      .headers()
+      .get("content-length")
+      .and_then(|v| v.to_str().ok())
+      .and_then(|v| v.parse::<u64>().ok());
+    if length.is_some_and(|n| n != size) {
+      return Err(DownloadError::Size);
+    }
+    let mut reader = response.body_mut().with_config().limit(size).reader();
+    let mut buf = [0u8; DOWNLOAD_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+      let n = match reader.read(&mut buf) {
+        Ok(0) => break,
+        Ok(n) => n,
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+        Err(e) => {
+          let e = ureq::Error::from(e);
+          if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
+            return Err(DownloadError::Size);
+          }
+          return Err(transient(&e));
+        }
+      };
+      out
+        .write_all(&buf[..n])
+        .map_err(|e| DownloadError::Write(e.kind()))?;
+      total += n as u64;
+    }
+    if total != size {
+      return Err(DownloadError::Size);
+    }
+    Ok(())
+  }
+
   fn url(&self, path: &str) -> String {
     let mut url = String::with_capacity(self.endpoint.len() + path.len());
     url.push_str(&self.endpoint);
@@ -114,11 +194,6 @@ impl Client {
       }
     };
     let status = response.status().as_u16();
-    match status {
-      300..=399 => self.last_failure.set(Some("redirect")),
-      500.. => self.last_failure.set(Some("5xx")),
-      _ => {}
-    }
     let read = |response: &mut ureq::http::Response<ureq::Body>| {
       response
         .body_mut()
@@ -131,7 +206,29 @@ impl Client {
         self.last_failure.set(Some(kind(&e)));
         CallError::Retry(Failure::Transient)
       }),
-      _ => outcome(&response, status),
+      _ => Err(self.status_error(&response, status)),
+    }
+  }
+
+  /// The error an answer outside `2xx` stands for, naming a redirect or a `5xx` as the failure.
+  fn status_error(&self, response: &ureq::http::Response<ureq::Body>, status: u16) -> CallError {
+    match status {
+      300..=399 => self.last_failure.set(Some("redirect")),
+      500.. => self.last_failure.set(Some("5xx")),
+      _ => {}
+    }
+    match status {
+      401 => CallError::Retry(Failure::Auth),
+      429 => {
+        let retry_after = response
+          .headers()
+          .get("retry-after")
+          .and_then(|v| v.to_str().ok())
+          .and_then(|v| v.trim().parse::<u64>().ok());
+        CallError::Retry(Failure::RateLimited(retry_after))
+      }
+      400..=499 => CallError::Refused(status),
+      _ => CallError::Retry(Failure::Transient),
     }
   }
 }
@@ -175,32 +272,47 @@ fn kind(error: &ureq::Error) -> &'static str {
   }
 }
 
-fn outcome(response: &ureq::http::Response<ureq::Body>, status: u16) -> Result<Vec<u8>, CallError> {
-  match status {
-    401 => Err(CallError::Retry(Failure::Auth)),
-    429 => {
-      let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-      Err(CallError::Retry(Failure::RateLimited(retry_after)))
-    }
-    400..=499 => Err(CallError::Refused(status)),
-    _ => Err(CallError::Retry(Failure::Transient)),
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::io::{Read, Write};
 
   fn endpoint(port: u16) -> String {
     let mut s = String::from("https://127.0.0.1:");
     s.push_str(&port.to_string());
     s.push_str("/device/pigeons/x");
     s
+  }
+
+  /// A client whose one request is answered with `body` and no `Content-Length`: the body ends
+  /// where the connection does.
+  fn unsized_body(body: Vec<u8>) -> Client {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+      let (mut s, _) = listener.accept().unwrap();
+      let mut buf = [0u8; 512];
+      let _ = s.read(&mut buf);
+      let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+      let _ = s.write_all(&body);
+    });
+    Client::new(&endpoint(port).replacen("https", "http", 1), "t", true)
+  }
+
+  #[test]
+  fn a_download_never_writes_more_than_its_size() {
+    let mut out = Vec::new();
+    let long = unsized_body(vec![b'x'; 300_000]);
+    assert_eq!(
+      long.download("/firmware", 100_000, &mut out),
+      Err(DownloadError::Size)
+    );
+    assert!(out.len() <= 100_000, "{} bytes written", out.len());
+
+    let short = unsized_body(vec![b'x'; 50_000]);
+    assert_eq!(
+      short.download("/firmware", 100_000, &mut out),
+      Err(DownloadError::Size)
+    );
   }
 
   #[test]

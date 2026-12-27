@@ -26,3 +26,10 @@ endpoint = "https://api.pidgeiot.com/device/pigeons/<pigeon_id>"
 #health_file = "/run/sign/health"
 
 #state_file = "/var/lib/pigeond/state.json"
+
+# A/B firmware updates through a root installer: where the image, the install request and, unless
+# state_file says otherwise, the state file go. An absolute path that exists, belongs to pigeond
+# and survives a slot change. A state_file named above, the endpoint and the token must survive
+# one too. The unit then needs a drop-in with ReadWritePaths= for it, RuntimeDirectory=pigeond
+# and RuntimeDirectoryPreserve=yes (see the README).
+#update_dir = "/data/pigeond"
